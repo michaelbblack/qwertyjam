@@ -10,6 +10,7 @@ export interface ScheduledNote {
   hit: boolean;
   grade: TimingGrade | null;
   hitTime: number | null;
+  key?: string;       // suggested key id for display
 }
 
 // Timing windows in milliseconds
@@ -27,6 +28,9 @@ export class TimingEngine {
   private running = false;
   private leadInBeats = 4; // beats of lead-in before first note
   private pausedElapsed: number | null = null;
+  // Optional external clock (seconds on the song's 1x timeline, negative during lead-in).
+  // When set, an outside player (the band) owns time and this engine just follows it.
+  private clockSource: (() => number) | null = null;
 
   constructor(bpm: number, speedMultiplier = 1.0) {
     this.bpm = bpm;
@@ -39,8 +43,12 @@ export class TimingEngine {
     return (beat / effectiveBpm) * 60;
   }
 
+  setClockSource(source: (() => number) | null): void {
+    this.clockSource = source;
+  }
+
   // Build the schedule from song notes
-  buildSchedule(notes: Array<{ note: string; beat: number; duration: number }>): void {
+  buildSchedule(notes: Array<{ note: string; beat: number; duration: number; key?: string }>): void {
     this.noteSchedule = notes.map((n, i) => ({
       index: i,
       note: n.note,
@@ -51,10 +59,17 @@ export class TimingEngine {
       hit: false,
       grade: null,
       hitTime: null,
+      key: n.key,
     }));
   }
 
   start(): void {
+    if (this.clockSource) {
+      // The external clock provides its own lead-in
+      this.pausedElapsed = null;
+      this.running = true;
+      return;
+    }
     // Offset start so getCurrentTime() begins negative, giving lead-in
     const leadInTime = this.beatToTime(this.leadInBeats);
     this.startTime = performance.now() / 1000 + leadInTime;
@@ -70,6 +85,11 @@ export class TimingEngine {
   }
 
   resume(): void {
+    if (this.clockSource) {
+      this.pausedElapsed = null;
+      this.running = true;
+      return;
+    }
     if (this.pausedElapsed !== null) {
       // Restore startTime so getCurrentTime() continues from where it paused
       this.startTime = performance.now() / 1000 - this.pausedElapsed;
@@ -86,6 +106,8 @@ export class TimingEngine {
   // Returns negative during lead-in
   getCurrentTime(): number {
     if (!this.running) return 0;
+    // External clock is on the 1x timeline; the schedule is stretched by speed
+    if (this.clockSource) return this.clockSource() / this.speedMultiplier;
     return performance.now() / 1000 - this.startTime;
   }
 
@@ -192,6 +214,7 @@ export class TimingEngine {
       note: n.note,
       beat: n.beat,
       duration: n.beatDuration,
+      key: n.key,
     }));
     this.buildSchedule(originalNotes);
     // Restore hit state

@@ -1,31 +1,15 @@
 import { useRef, useEffect, useCallback } from 'react';
 import { useGameStore } from '../game/store';
-import { buildNoteToKeysMap, DEFAULT_KEYMAP, getKeyRow, ROW_COLORS, type KeyRow } from '../data/keymap';
+import { getKeyRow, keyLabel, isShiftKey, ROW_COLORS, type KeyRow } from '../data/keymap';
 
-const NOTE_TO_KEYS = buildNoteToKeysMap(DEFAULT_KEYMAP);
+// Hand-written songs use four lanes (sharps on the number row); key-relative
+// songs only use the three letter rows, with Shift for out-of-key notes
+const DEFAULT_LANES: KeyRow[] = ['number', 'top', 'home', 'bottom'];
+const SCALE_LANES: KeyRow[] = ['top', 'home', 'bottom'];
+const LANE_LABELS: Record<KeyRow, string> = { number: '# SHARPS', top: 'QWERTY', home: 'HOME', bottom: 'ZXCV' };
 
-// Color for a note based on which keyboard row it maps to
-function getNoteColor(note: string): string {
-  const keys = NOTE_TO_KEYS[note];
-  if (!keys || keys.length === 0) return '#888';
-  const row = getKeyRow(keys[0]);
-  return row ? ROW_COLORS[row] : '#888';
-}
-
-// Y lane position for a note (0-3 based on keyboard row)
-function getNoteLane(note: string): number {
-  const keys = NOTE_TO_KEYS[note];
-  if (!keys || keys.length === 0) return 2;
-  const row = getKeyRow(keys[0]);
-  const laneMap: Record<KeyRow, number> = { number: 0, top: 1, home: 2, bottom: 3 };
-  return row ? laneMap[row] : 2;
-}
-
-// Get the display key for a note
-function getNoteKey(note: string): string {
-  const keys = NOTE_TO_KEYS[note];
-  if (!keys || keys.length === 0) return '?';
-  return keys[0].toUpperCase();
+function rowOfKey(keyId: string | null | undefined): KeyRow {
+  return (keyId ? getKeyRow(keyId) : null) ?? 'home';
 }
 
 interface Particle {
@@ -94,29 +78,57 @@ export function NoteHighway() {
     ctx.fillRect(0, 0, W, H);
 
     const strikeX = 160;
-    const laneCount = 4;
+    const song = controller.getCurrentSong();
+    const lanes = song?.keymap ? SCALE_LANES : DEFAULT_LANES;
+    const laneCount = lanes.length;
     const laneH = H / laneCount;
+    const laneOfKey = (keyId: string | null | undefined) => Math.max(0, lanes.indexOf(rowOfKey(keyId)));
+    // Charted notes carry the key to show; otherwise use the first key that plays the note
+    const keyOfNote = (n: { note: string; key?: string }) => n.key ?? controller.getKeyForNote(n.note);
     const lookAhead = 4 / settings.scrollSpeed; // seconds of highway shown ahead
 
     const currentTime = controller.timingEngine.getCurrentTime();
     const timeToX = (t: number) => strikeX + ((t - currentTime) / lookAhead) * (W - strikeX);
 
     // Scrolling beat grid — vertical lines at every beat, brighter on downbeats
-    const song = controller.getCurrentSong();
-    const beatsPerMeasure = song?.timeSignature?.[0] ?? 4;
-    const effectiveBpm = controller.timingEngine.bpm * controller.timingEngine.speedMultiplier;
-    const secPerBeat = 60 / effectiveBpm;
-    const firstBeat = Math.ceil(currentTime / secPerBeat);
-    const lastBeat = Math.floor((currentTime + lookAhead) / secPerBeat);
-    for (let b = firstBeat; b <= lastBeat; b++) {
-      const x = timeToX(b * secPerBeat);
-      const isMeasure = ((b % beatsPerMeasure) + beatsPerMeasure) % beatsPerMeasure === 0;
+    const speedMul = controller.timingEngine.speedMultiplier;
+    const drawBeatLine = (x: number, isMeasure: boolean) => {
       ctx.strokeStyle = isMeasure ? 'rgba(255,255,255,0.10)' : 'rgba(255,255,255,0.035)';
       ctx.lineWidth = isMeasure ? 1.5 : 1;
       ctx.beginPath();
       ctx.moveTo(x, 0);
       ctx.lineTo(x, H);
       ctx.stroke();
+    };
+    let beatPhase = 0; // 0 right on a beat, approaching 1 just before the next
+    const grid = song?.beatGrid;
+    if (grid && grid.length > 0) {
+      // Imported songs: real beat times from the file (follows its tempo changes)
+      const songNow = currentTime * speedMul;
+      let lo = 0;
+      let hi = grid.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (grid[mid].time < songNow) lo = mid + 1;
+        else hi = mid;
+      }
+      const songEnd = (currentTime + lookAhead) * speedMul;
+      for (let i = lo; i < grid.length && grid[i].time <= songEnd; i++) {
+        drawBeatLine(timeToX(grid[i].time / speedMul), grid[i].bar);
+      }
+      const prev = grid[lo - 1];
+      const next = grid[lo];
+      if (prev && next && next.time > prev.time) beatPhase = (songNow - prev.time) / (next.time - prev.time);
+      else if (!prev) beatPhase = 1;
+    } else {
+      const beatsPerMeasure = song?.timeSignature?.[0] ?? 4;
+      const secPerBeat = 60 / (controller.timingEngine.bpm * speedMul);
+      const firstBeat = Math.ceil(currentTime / secPerBeat);
+      const lastBeat = Math.floor((currentTime + lookAhead) / secPerBeat);
+      for (let b = firstBeat; b <= lastBeat; b++) {
+        drawBeatLine(timeToX(b * secPerBeat), ((b % beatsPerMeasure) + beatsPerMeasure) % beatsPerMeasure === 0);
+      }
+      beatPhase = ((currentTime / secPerBeat) % 1 + 1) % 1;
     }
 
     // Lane separators
@@ -130,16 +142,13 @@ export function NoteHighway() {
     }
 
     // Lane labels
-    const laneLabels = ['# SHARPS', 'QWERTY', 'HOME', 'ZXCV'];
-    const laneColors = [ROW_COLORS.number, ROW_COLORS.top, ROW_COLORS.home, ROW_COLORS.bottom];
     ctx.font = '10px "JetBrains Mono", monospace';
     for (let i = 0; i < laneCount; i++) {
-      ctx.fillStyle = laneColors[i] + '40';
-      ctx.fillText(laneLabels[i], 8, i * laneH + 16);
+      ctx.fillStyle = ROW_COLORS[lanes[i]] + '40';
+      ctx.fillText(LANE_LABELS[lanes[i]], 8, i * laneH + 16);
     }
 
     // Strike zone — pulses on the beat
-    const beatPhase = ((currentTime / secPerBeat) % 1 + 1) % 1;
     const beatPulse = Math.max(0, 1 - beatPhase * 3); // sharp flash at each beat
     ctx.strokeStyle = `rgba(255,255,255,${0.5 + beatPulse * 0.4})`;
     ctx.lineWidth = 2 + beatPulse * 1.5;
@@ -166,12 +175,15 @@ export function NoteHighway() {
       if (timeUntil < -1 || timeUntil > lookAhead) continue;
 
       const x = timeToX(note.time);
-      const lane = getNoteLane(note.note);
+      const keyId = keyOfNote(note);
+      const lane = laneOfKey(keyId);
       const y = lane * laneH + laneH * 0.15;
       const noteH = laneH * 0.7;
-      const noteW = Math.max(44, (note.duration / lookAhead) * (W - strikeX));
+      // Imported parts can be dense, so their blocks may shrink further before overlapping
+      const minW = song?.keymap ? 26 : 44;
+      const noteW = Math.max(minW, (note.duration / lookAhead) * (W - strikeX));
 
-      const color = getNoteColor(note.note);
+      const color = ROW_COLORS[rowOfKey(keyId)];
 
       if (note.hit && note.grade !== 'miss') {
         // Hit note — flash and fade
@@ -202,9 +214,19 @@ export function NoteHighway() {
         ctx.roundRect(x, y, noteW, noteH, 6);
         ctx.fill();
 
+        // Shift notes get a white rim so they stand out before you read the label
+        const shifted = !!keyId && isShiftKey(keyId);
+        if (shifted) {
+          ctx.strokeStyle = '#fff';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.roundRect(x + 1, y + 1, noteW - 2, noteH - 2, 5);
+          ctx.stroke();
+        }
+
         // Key label on note — large and high contrast
-        const key = getNoteKey(note.note);
-        const fontSize = Math.min(22, noteH * 0.55);
+        const key = keyId ? keyLabel(keyId) : '?';
+        const fontSize = Math.min(22, noteH * 0.55, (noteW * 1.5) / key.length);
         ctx.fillStyle = '#0a0e1a';
         ctx.font = `bold ${fontSize}px "JetBrains Mono", monospace`;
         ctx.textAlign = 'center';
@@ -222,9 +244,9 @@ export function NoteHighway() {
       processedHitsRef.current.add(hit.timestamp);
       if (hit.grade === 'miss') continue;
 
-      const lane = getNoteLane(hit.note);
+      const lane = laneOfKey(hit.key);
       const y = lane * laneH + laneH / 2;
-      const color = getNoteColor(hit.note);
+      const color = ROW_COLORS[rowOfKey(hit.key)];
       const count = hit.grade === 'perfect' ? 14 : hit.grade === 'great' ? 10 : 6;
       for (let i = 0; i < count; i++) {
         const angle = Math.random() * Math.PI * 2;
@@ -270,7 +292,7 @@ export function NoteHighway() {
       const elapsed = (now - hit.timestamp) / 500;
       if (elapsed > 1) continue;
       const alpha = 1 - elapsed;
-      const lane = getNoteLane(hit.note);
+      const lane = laneOfKey(hit.key);
       const y = lane * laneH + laneH / 2;
       const size = 20 + elapsed * 30;
 

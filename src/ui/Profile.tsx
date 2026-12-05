@@ -126,7 +126,7 @@ export function Profile() {
         <Stat label="Notes Hit" value={stats.notesHit.toLocaleString()} />
         <Stat label="Best Combo" value={stats.bestCombo} />
         <Stat label="Play Time" value={formatPlayTime(stats.playTimeSec)} />
-        <Stat label="Songs Tried" value={`${stats.songsPlayed.length}/${SONG_LIBRARY.length}`} />
+        <Stat label="Songs Tried" value={`${SONG_LIBRARY.filter(song => stats.songsPlayed.includes(song.id)).length}/${SONG_LIBRARY.length}`} />
         <Stat label="Lifetime Acc" value={`${lifetimeAccuracy.toFixed(1)}%`} />
         <Stat label="Full Combos" value={stats.fullCombos} />
         <Stat label="S Ranks" value={stats.sRanks} />

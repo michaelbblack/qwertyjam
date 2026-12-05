@@ -57,6 +57,11 @@ export function GameScreen() {
           <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginLeft: '12px' }}>
             {selectedSong?.artist}
           </span>
+          {selectedSong?.partName && (
+            <span style={{ fontSize: '11px', color: '#f59e0b', marginLeft: '12px' }}>
+              {selectedSong.partName} · {selectedSong.keyName}
+            </span>
+          )}
         </div>
         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
           <span style={{ fontSize: '9px', color: 'rgba(255,255,255,0.25)' }}>

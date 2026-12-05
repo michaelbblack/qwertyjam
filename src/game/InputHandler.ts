@@ -1,5 +1,7 @@
+import { codeToKey, SHIFT_PREFIX } from '../data/keymap';
+
 export interface KeyEvent {
-  key: string;
+  key: string;    // key id: unshifted character, prefixed with 'shift+' when Shift is held
   time: number;   // performance.now() / 1000 based timestamp
   type: 'down' | 'up';
 }
@@ -8,7 +10,9 @@ export type InputCallback = (event: KeyEvent) => void;
 
 export class InputHandler {
   private callback: InputCallback | null = null;
-  private pressedKeys: Set<string> = new Set();
+  // Physical key code -> the key id it was pressed as. Releasing Shift before the
+  // letter must still release the same id, or the note would hang.
+  private pressed: Map<string, string> = new Map();
   private handleKeyDown: (e: KeyboardEvent) => void;
   private handleKeyUp: (e: KeyboardEvent) => void;
   private active = false;
@@ -18,14 +22,16 @@ export class InputHandler {
       if (!this.active) return;
       // Ignore repeat events (key held down)
       if (e.repeat) return;
-      // Ignore modifier-only keys
+      // Ignore modifier-only keys, and leave browser shortcuts alone
       if (['Shift', 'Control', 'Alt', 'Meta', 'Tab', 'CapsLock', 'Escape'].includes(e.key)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
 
       e.preventDefault();
 
-      const key = this.normalizeKey(e.key);
-      if (this.pressedKeys.has(key)) return;
-      this.pressedKeys.add(key);
+      const base = this.baseKeyOf(e);
+      if (this.pressed.has(e.code)) return;
+      const key = e.shiftKey ? SHIFT_PREFIX + base : base;
+      this.pressed.set(e.code, key);
 
       this.callback?.({
         key,
@@ -36,8 +42,9 @@ export class InputHandler {
 
     this.handleKeyUp = (e: KeyboardEvent) => {
       if (!this.active) return;
-      const key = this.normalizeKey(e.key);
-      this.pressedKeys.delete(key);
+      const key = this.pressed.get(e.code);
+      if (key === undefined) return;
+      this.pressed.delete(e.code);
 
       this.callback?.({
         key,
@@ -47,15 +54,15 @@ export class InputHandler {
     };
   }
 
-  private normalizeKey(key: string): string {
-    // Normalize to lowercase for letter keys
-    return key.length === 1 ? key.toLowerCase() : key;
+  // Identify the key by its physical position so Shift doesn't turn ';' into ':'
+  private baseKeyOf(e: KeyboardEvent): string {
+    return codeToKey(e.code) ?? (e.key.length === 1 ? e.key.toLowerCase() : e.key);
   }
 
   start(callback: InputCallback): void {
     this.callback = callback;
     this.active = true;
-    this.pressedKeys.clear();
+    this.pressed.clear();
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
   }
@@ -63,16 +70,19 @@ export class InputHandler {
   stop(): void {
     this.active = false;
     this.callback = null;
-    this.pressedKeys.clear();
+    this.pressed.clear();
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
   }
 
   isPressed(key: string): boolean {
-    return this.pressedKeys.has(key.toLowerCase());
+    for (const id of this.pressed.values()) {
+      if (id === key) return true;
+    }
+    return false;
   }
 
   getPressedKeys(): Set<string> {
-    return new Set(this.pressedKeys);
+    return new Set(this.pressed.values());
   }
 }

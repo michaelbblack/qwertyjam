@@ -45,6 +45,9 @@ export class AudioEngine {
     if (this.initialized) return;
 
     await Tone.start();
+    // Tone schedules 0.1s into the future by default, which makes every keypress sound
+    // 100ms late. This is a played instrument, so trade that safety margin for immediacy.
+    Tone.getContext().lookAhead = 0;
 
     this.compressor = new Tone.Compressor({
       threshold: -20,

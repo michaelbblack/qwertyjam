@@ -1,8 +1,16 @@
 import { useEffect, useState, useCallback } from 'react';
-import { DEFAULT_KEYMAP, getRowKeys, ALL_ROWS, ROW_COLORS, buildNoteToKeysMap, type KeyRow } from '../data/keymap';
+import {
+  DEFAULT_KEYMAP,
+  getRowKeys,
+  ALL_ROWS,
+  ROW_COLORS,
+  baseKey,
+  isShiftKey,
+  codeToKey,
+  SHIFT_PREFIX,
+  type KeyRow,
+} from '../data/keymap';
 import { useGameStore } from '../game/store';
-
-const NOTE_TO_KEYS = buildNoteToKeysMap(DEFAULT_KEYMAP);
 
 interface KeyState {
   pressed: boolean;
@@ -16,10 +24,18 @@ type HintLevel = 'next' | 'soon';
 export function Keyboard() {
   const [keyStates, setKeyStates] = useState<Record<string, KeyState>>({});
   const [hints, setHints] = useState<Record<string, HintLevel>>({});
+  const [shiftNext, setShiftNext] = useState(false);
+  const [shiftHeld, setShiftHeld] = useState(false);
   const recentHits = useGameStore(s => s.recentHits);
   const gameState = useGameStore(s => s.gameState);
   const controller = useGameStore(s => s.controller);
   const hintsEnabled = useGameStore(s => s.settings.keyHints);
+  const songKeymap = useGameStore(s => s.selectedSong?.keymap);
+
+  // Key-relative songs bring their own layout (and use Shift); others use the default one
+  const keymap = songKeymap ?? DEFAULT_KEYMAP;
+  const usesShift = !!songKeymap && Object.keys(songKeymap).some(isShiftKey);
+  const rows = ALL_ROWS.filter(row => getRowKeys(row).some(k => keymap[k]));
 
   // Update key states from recent hits
   useEffect(() => {
@@ -27,7 +43,7 @@ export function Keyboard() {
     const newStates: Record<string, KeyState> = {};
     for (const hit of recentHits) {
       if (now - hit.timestamp < 300) {
-        newStates[hit.key] = {
+        newStates[baseKey(hit.key)] = {
           pressed: true,
           grade: hit.grade,
           timestamp: hit.timestamp,
@@ -41,6 +57,7 @@ export function Keyboard() {
   useEffect(() => {
     if (gameState !== 'playing' || !hintsEnabled) {
       setHints({});
+      setShiftNext(false);
       return;
     }
     const interval = setInterval(() => {
@@ -48,21 +65,24 @@ export function Keyboard() {
       const schedule = controller.timingEngine.noteSchedule;
       const newHints: Record<string, HintLevel> = {};
       let nextFound = false;
+      let nextNeedsShift = false;
       for (const note of schedule) {
         if (note.hit || note.grade === 'miss') continue;
         const until = note.time - currentTime;
         if (until < -0.1) continue;
         if (until > 2) break;
-        const keys = NOTE_TO_KEYS[note.note];
-        if (!keys || keys.length === 0) continue;
-        const key = keys[0];
+        const keyId = note.key ?? controller.getKeyForNote(note.note);
+        if (!keyId) continue;
+        const key = baseKey(keyId);
         if (!nextFound) {
           newHints[key] = 'next';
+          nextNeedsShift = isShiftKey(keyId);
           nextFound = true;
         } else if (!newHints[key]) {
           newHints[key] = 'soon';
         }
       }
+      setShiftNext(nextNeedsShift);
       setHints(prev => {
         // Avoid re-render churn when nothing changed
         const prevKeys = Object.keys(prev);
@@ -78,17 +98,25 @@ export function Keyboard() {
 
   // Track physical key presses for visual feedback
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-    if (DEFAULT_KEYMAP[key]) {
+    if (e.key === 'Shift') {
+      setShiftHeld(true);
+      return;
+    }
+    const key = codeToKey(e.code) ?? (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+    if (keymap[key]) {
       setKeyStates(prev => ({
         ...prev,
         [key]: { pressed: true, grade: null, timestamp: Date.now() },
       }));
     }
-  }, []);
+  }, [keymap]);
 
   const handleKeyUp = useCallback((e: KeyboardEvent) => {
-    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (e.key === 'Shift') {
+      setShiftHeld(false);
+      return;
+    }
+    const key = codeToKey(e.code) ?? (e.key.length === 1 ? e.key.toLowerCase() : e.key);
     setKeyStates(prev => {
       const next = { ...prev };
       delete next[key];
@@ -109,22 +137,26 @@ export function Keyboard() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'center' }}>
-      {ALL_ROWS.map((row) => (
+      {rows.map((row) => (
         <KeyboardRow
           key={row}
           row={row}
+          keymap={keymap}
           keyStates={keyStates}
           hints={hints}
+          shift={usesShift && row === 'bottom' ? { next: shiftNext, held: shiftHeld } : null}
         />
       ))}
     </div>
   );
 }
 
-function KeyboardRow({ row, keyStates, hints }: {
+function KeyboardRow({ row, keymap, keyStates, hints, shift }: {
   row: KeyRow;
+  keymap: Record<string, string>;
   keyStates: Record<string, KeyState>;
   hints: Record<string, HintLevel>;
+  shift: { next: boolean; held: boolean } | null;
 }) {
   const keys = getRowKeys(row);
   const baseColor = ROW_COLORS[row];
@@ -135,10 +167,44 @@ function KeyboardRow({ row, keyStates, hints }: {
       display: 'flex',
       gap: '3px',
       marginLeft: `${offsetMap[row]}px`,
+      position: 'relative',
     }}>
+      {/* Shift sits left of the bottom row, where it is on a real keyboard */}
+      {shift && (
+        <div
+          title="Hold Shift to raise a key by a semitone"
+          style={{
+            position: 'absolute',
+            right: '100%',
+            marginRight: '6px',
+            width: '64px',
+            height: '40px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            borderRadius: '6px',
+            border: `1px solid ${shift.held ? '#fff' : shift.next ? '#fff' : 'rgba(255,255,255,0.12)'}`,
+            background: shift.held ? 'rgba(255,255,255,0.3)' : shift.next ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.04)',
+            boxShadow: shift.next && !shift.held ? '0 0 10px rgba(255,255,255,0.5)' : 'none',
+            transform: `scale(${shift.next && !shift.held ? 1.06 : 1})`,
+            transition: 'all 0.08s ease-out',
+            userSelect: 'none',
+            fontFamily: '"JetBrains Mono", monospace',
+          }}
+        >
+          <span style={{ fontSize: '11px', fontWeight: 700, color: shift.held || shift.next ? '#fff' : 'rgba(255,255,255,0.45)' }}>
+            {'⇧'} SHIFT
+          </span>
+          <span style={{ fontSize: '7px', color: 'rgba(255,255,255,0.35)', marginTop: '1px' }}>
+            +{'½'} step
+          </span>
+        </div>
+      )}
       {keys.map((key) => {
         const state = keyStates[key];
-        const note = DEFAULT_KEYMAP[key];
+        // While Shift is held, show the raised note each key will play
+        const note = (shift?.held || false) ? keymap[SHIFT_PREFIX + key] ?? keymap[key] : keymap[key];
         const isPressed = state?.pressed;
         const grade = state?.grade;
         const hint = hints[key];

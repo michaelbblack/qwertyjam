@@ -2,8 +2,45 @@ import { AudioEngine } from '../engine/AudioEngine';
 import { TimingEngine, type TimingGrade } from '../engine/TimingEngine';
 import { ScoreEngine, type ScoreState, type LetterGrade } from '../engine/ScoreEngine';
 import { InputHandler, type KeyEvent } from './InputHandler';
-import { DEFAULT_KEYMAP, buildNoteToKeysMap, type KeyMapping } from '../data/keymap';
-import type { Song } from '../data/songs/types';
+import { DEFAULT_KEYMAP, buildNoteToKeysMap, baseKey, type KeyMapping } from '../data/keymap';
+import { songTimingBpm, type Song } from '../data/songs/types';
+
+// The band that plays the other parts of an imported song. It owns the clock:
+// the game follows wherever the music actually is.
+export interface BandSession {
+  prepare(song: Song): Promise<void>;
+  // Begin after leadInSec of silence, with the music entering at fromSec into the song
+  start(leadInSec: number, fromSec?: number): void;
+  pause(): void;
+  resume(): void;
+  stop(): void;
+  setSpeed(speed: number): void;
+  setMetronome(on: boolean): void;
+  setVolume(volume: number): void;
+  // Seconds on the song's 1x timeline; negative during the lead-in
+  getSongTime(): number;
+}
+
+// Real seconds of empty highway before an imported song's music starts
+const BAND_LEAD_IN_SEC = 2.5;
+// If the player's part enters later than this, skip ahead instead of sitting through the intro
+const INTRO_SKIP_THRESHOLD_SEC = 10;
+// ...to the bar line at least this long before their first note
+const INTRO_RUN_UP_SEC = 5;
+
+// Where in the song the band should come in for this layer
+function bandEntryPoint(song: Song, layerIndex: number): number {
+  const first = song.layers[layerIndex]?.notes[0];
+  if (!first || first.beat < INTRO_SKIP_THRESHOLD_SEC) return 0;
+  const target = first.beat - INTRO_RUN_UP_SEC;
+  let entry = 0;
+  for (const line of song.beatGrid ?? []) {
+    if (line.time > target) break;
+    if (line.bar) entry = line.time;
+  }
+  // No bar lines to snap to: just start the run-up where it falls
+  return entry > 0 ? entry : target;
+}
 
 export type GameState = 'idle' | 'loading' | 'countdown' | 'playing' | 'paused' | 'results';
 
@@ -51,6 +88,13 @@ export class GameController {
   metronomeEnabled = false;
   inputOffsetMs = 0; // latency compensation: positive = inputs register late
   private lastMetronomeBeat = -1;
+  // Loads the band on demand (the tab engine is large, so it is not bundled up front)
+  bandProvider: (() => Promise<BandSession>) | null = null;
+  private band: BandSession | null = null;
+  private bandVolume = 0.8;
+  // Bumped whenever a run is loaded or abandoned, so a stale countdown can't start playing
+  private runId = 0;
+  private bandMetronomeOn = false;
 
   constructor() {
     this.audioEngine = new AudioEngine();
@@ -82,23 +126,54 @@ export class GameController {
     }
   }
 
+  getKeymap(): KeyMapping {
+    return this.keymap;
+  }
+
+  // First key that plays a given note in the current layout
+  getKeyForNote(note: string): string | null {
+    return this.noteToKeys[note]?.[0] ?? null;
+  }
+
+  setBandVolume(volume: number): void {
+    this.bandVolume = volume;
+    this.band?.setVolume(volume);
+  }
+
   async loadSong(song: Song, layerIndex = 0): Promise<void> {
+    this.runId++;
     this.setState('loading');
 
-    // Release any sustained notes from a previous song
+    // Release any sustained notes from a previous song, and silence a previous band
     this.audioEngine.releaseAll();
     this.heldNotes.clear();
+    this.band?.stop();
+    this.band = null;
+    this.timingEngine.setClockSource(null);
 
     this.currentSong = song;
     this.currentLayer = layerIndex;
 
-    await this.audioEngine.init();
-    this.audioEngine.setVoiceForGenre(song.genre);
-
     const layer = song.layers[layerIndex];
     if (!layer) throw new Error(`Layer ${layerIndex} not found`);
 
-    this.timingEngine.bpm = song.bpm;
+    this.keymap = song.keymap ?? DEFAULT_KEYMAP;
+    this.noteToKeys = buildNoteToKeysMap(this.keymap);
+
+    await this.audioEngine.init();
+    if (song.voice) this.audioEngine.setVoice(song.voice);
+    else this.audioEngine.setVoiceForGenre(song.genre);
+
+    if (song.band) {
+      if (!this.bandProvider) throw new Error('This song needs the band engine, which is not available');
+      const band = await this.bandProvider();
+      await band.prepare(song);
+      band.setVolume(this.bandVolume);
+      this.band = band;
+      this.timingEngine.setClockSource(() => band.getSongTime());
+    }
+
+    this.timingEngine.bpm = songTimingBpm(song);
     this.timingEngine.buildSchedule(layer.notes);
     this.scoreEngine.reset();
 
@@ -109,12 +184,17 @@ export class GameController {
     if (!this.currentSong) throw new Error('No song loaded');
 
     await this.audioEngine.init();
+    const run = this.runId;
     this.setState('countdown');
 
     // 3-2-1 countdown
     let count = 3;
     await new Promise<void>((resolve) => {
       const tick = () => {
+        if (run !== this.runId) {
+          resolve();
+          return;
+        }
         if (count <= 0) {
           this.audioEngine.playCountdownTick(true);
           resolve();
@@ -128,7 +208,16 @@ export class GameController {
       tick();
     });
 
+    // The player quit (or loaded something else) during the countdown
+    if (run !== this.runId) return;
+
     this.setState('playing');
+    if (this.band) {
+      this.band.setSpeed(this.timingEngine.speedMultiplier);
+      this.bandMetronomeOn = this.metronomeEnabled;
+      this.band.setMetronome(this.metronomeEnabled);
+      this.band.start(BAND_LEAD_IN_SEC, bandEntryPoint(this.currentSong, this.currentLayer));
+    }
     this.timingEngine.start();
 
     // Start input handling
@@ -149,7 +238,8 @@ export class GameController {
   private handleKeyPress(event: KeyEvent): void {
     if (this.state !== 'playing') return;
 
-    const note = this.keymap[event.key];
+    // Layouts without Shift variants treat Shift+key as the plain key
+    const note = this.keymap[event.key] ?? this.keymap[baseKey(event.key)];
     if (!note) return;
 
     const currentTime = this.timingEngine.getCurrentTime() - this.inputOffsetMs / 1000;
@@ -202,8 +292,13 @@ export class GameController {
   private gameLoop = (): void => {
     if (this.state !== 'playing') return;
 
-    // Metronome
-    if (this.metronomeEnabled) {
+    // Metronome — the band clicks its own (it knows the song's real tempo changes)
+    if (this.band) {
+      if (this.metronomeEnabled !== this.bandMetronomeOn) {
+        this.bandMetronomeOn = this.metronomeEnabled;
+        this.band.setMetronome(this.metronomeEnabled);
+      }
+    } else if (this.metronomeEnabled) {
       const beat = Math.floor(this.timingEngine.getCurrentBeat());
       if (beat > this.lastMetronomeBeat) {
         this.lastMetronomeBeat = beat;
@@ -227,7 +322,11 @@ export class GameController {
     const currentTime = this.timingEngine.getCurrentTime();
     const songDuration = this.timingEngine.getSongDuration();
 
-    if (currentTime >= songDuration || this.timingEngine.isComplete()) {
+    // With a band, let the last note ring out over the music instead of cutting on the final hit
+    const finished = this.band
+      ? currentTime >= songDuration
+      : currentTime >= songDuration || this.timingEngine.isComplete();
+    if (finished) {
       this.endGame();
       return;
     }
@@ -238,6 +337,7 @@ export class GameController {
   private endGame(): void {
     this.inputHandler.stop();
     this.timingEngine.stop();
+    this.band?.stop();
     this.audioEngine.releaseAll();
     this.heldNotes.clear();
     if (this.animFrameId) {
@@ -245,6 +345,25 @@ export class GameController {
       this.animFrameId = null;
     }
     this.setState('results');
+  }
+
+  // Abandon the current run from any state (countdown, playing or paused) and go quiet
+  quit(): void {
+    this.runId++;
+    if (this.countdownTimer) {
+      clearTimeout(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    if (this.animFrameId) {
+      cancelAnimationFrame(this.animFrameId);
+      this.animFrameId = null;
+    }
+    this.inputHandler.stop();
+    this.timingEngine.stop();
+    this.band?.stop();
+    this.audioEngine.releaseAll();
+    this.heldNotes.clear();
+    this.setState('idle');
   }
 
   getResults(): GameResults | null {
@@ -263,6 +382,7 @@ export class GameController {
   pause(): void {
     if (this.state !== 'playing') return;
     this.inputHandler.stop();
+    this.band?.pause();
     this.timingEngine.stop();
     this.audioEngine.releaseAll();
     this.heldNotes.clear();
@@ -276,6 +396,7 @@ export class GameController {
   resume(): void {
     if (this.state !== 'paused') return;
     this.setState('playing');
+    this.band?.resume();
     this.timingEngine.resume();
     this.heldNotes.clear();
     this.inputHandler.start((event: KeyEvent) => {
@@ -290,6 +411,7 @@ export class GameController {
 
   setSpeed(speed: number): void {
     this.timingEngine.setSpeed(speed);
+    this.band?.setSpeed(this.timingEngine.speedMultiplier);
   }
 
   getCurrentSong(): Song | null {

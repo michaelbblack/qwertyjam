@@ -2,6 +2,7 @@
 import type { GameResults } from './GameController';
 import { GENRE_VOICE_MAP } from '../engine/AudioEngine';
 import { SONG_LIBRARY } from '../data/songs';
+import { songTimingBpm } from '../data/songs/types';
 
 export interface LifetimeStats {
   plays: number;
@@ -184,7 +185,7 @@ export function recordGameResult(results: GameResults): ProgressUpdate {
   if (layer && layer.notes.length > 0) {
     const lastNote = layer.notes[layer.notes.length - 1];
     const beats = lastNote.beat + lastNote.duration;
-    s.playTimeSec += Math.round((beats / (song.bpm * speed)) * 60);
+    s.playTimeSec += Math.round((beats / (songTimingBpm(song) * speed)) * 60);
   }
 
   const levelInfo = getLevelInfo(state.xp);
@@ -200,7 +201,7 @@ export function recordGameResult(results: GameResults): ProgressUpdate {
     'precision': score.totalNotes >= 20 && score.perfects / score.totalNotes >= 0.9,
     'speed-125': speed >= 1.25 && score.accuracy >= 80,
     'speed-200': speed >= 2 && score.accuracy >= 60,
-    'explorer': s.songsPlayed.length >= SONG_LIBRARY.length,
+    'explorer': SONG_LIBRARY.every(song => s.songsPlayed.includes(song.id)),
     'five-a': countHighGradeSongs() >= 5,
     'all-voices': voicesPlayed.size >= 4,
     'notes-1000': s.notesHit >= 1000,

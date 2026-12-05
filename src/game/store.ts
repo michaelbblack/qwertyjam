@@ -6,6 +6,7 @@ import type { Song } from '../data/songs/types';
 import { saveResult, type RecordUpdate } from './records';
 import { recordGameResult, type ProgressUpdate } from './progression';
 import { loadSettings, saveSettings, type GameSettings } from './settings';
+import type { ImportedTabSummary } from '../band';
 
 // Screens
 export type Screen = 'title' | 'songSelect' | 'game' | 'results' | 'profile';
@@ -16,6 +17,13 @@ export interface RecentHit {
   note: string;
   deltaMs: number; // signed: negative = early, positive = late
   timestamp: number;
+}
+
+// A tab file the player has loaded, and the part of it they've chosen to play
+export interface ImportedEntry {
+  summary: ImportedTabSummary;
+  trackIndex: number;
+  song: Song;
 }
 
 export interface Toast {
@@ -69,6 +77,15 @@ interface GameStore {
   // Metronome
   metronome: boolean;
 
+  // Imported tabs
+  imported: ImportedEntry[];
+  importing: boolean;
+  importError: string | null;
+  importTabFiles: (files: File[]) => Promise<ImportedEntry[]>;
+  setImportedTrack: (tabId: string, trackIndex: number) => void;
+  // True while a song (and its band) is being loaded before the countdown
+  loadingSong: boolean;
+
   // Actions
   selectSong: (song: Song, layer?: number) => void;
   startGame: () => Promise<void>;
@@ -82,6 +99,10 @@ const controller = new GameController();
 const initialSettings = loadSettings();
 controller.inputOffsetMs = initialSettings.inputOffsetMs;
 controller.audioEngine.setVolume(initialSettings.volume);
+controller.setBandVolume(initialSettings.volume);
+// The tab engine is large, so it is only fetched when a tab is imported or played
+const loadBand = () => import('../band');
+controller.bandProvider = async () => (await loadBand()).getBandPlayer();
 
 let toastCounter = 0;
 
@@ -191,6 +212,7 @@ export const useGameStore = create<GameStore>((set, get) => {
       saveSettings(settings);
       controller.inputOffsetMs = settings.inputOffsetMs;
       controller.audioEngine.setVolume(settings.volume);
+      controller.setBandVolume(settings.volume);
       set({ settings });
     },
 
@@ -207,6 +229,59 @@ export const useGameStore = create<GameStore>((set, get) => {
     speed: 1.0,
     metronome: false,
 
+    imported: [],
+    importing: false,
+    importError: null,
+    loadingSong: false,
+
+    importTabFiles: async (files) => {
+      if (files.length === 0) return [];
+      set({ importing: true, importError: null });
+      const added: ImportedEntry[] = [];
+      const failures: string[] = [];
+      try {
+        const band = await loadBand();
+        for (const file of files) {
+          try {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            const summary = band.importTabBytes(bytes, file.name);
+            const song = band.getSongForTrack(summary.tabId, summary.defaultTrack);
+            added.push({ summary, trackIndex: summary.defaultTrack, song });
+          } catch (e) {
+            console.error(`Could not import ${file.name}:`, e);
+            failures.push(file.name);
+          }
+        }
+      } catch (e) {
+        console.error('Could not load the tab engine:', e);
+        failures.push(...files.map(f => f.name));
+      }
+      // Re-importing the same file replaces its entry rather than duplicating it
+      const addedIds = new Set(added.map(a => a.summary.tabId));
+      set({
+        imported: [...added, ...get().imported.filter(e => !addedIds.has(e.summary.tabId))],
+        importing: false,
+        importError: failures.length
+          ? `Couldn't read ${failures.join(', ')} — expected a Guitar Pro file (.gp3, .gp4, .gp5, .gpx, .gp)`
+          : null,
+      });
+      return added;
+    },
+
+    setImportedTrack: (tabId, trackIndex) => {
+      const entry = get().imported.find(e => e.summary.tabId === tabId);
+      if (!entry || entry.trackIndex === trackIndex) return;
+      // The band module is already loaded if anything has been imported
+      loadBand().then((band) => {
+        const song = band.getSongForTrack(tabId, trackIndex);
+        set({
+          imported: get().imported.map(e =>
+            e.summary.tabId === tabId ? { ...e, trackIndex, song } : e,
+          ),
+        });
+      }).catch((e) => console.error('Could not switch part:', e));
+    },
+
     selectSong: (song, layer = 0) => {
       set({ selectedSong: song, selectedLayer: layer });
     },
@@ -215,7 +290,21 @@ export const useGameStore = create<GameStore>((set, get) => {
       const { selectedSong, selectedLayer, speed, metronome } = get();
       if (!selectedSong) return;
 
-      await controller.loadSong(selectedSong, selectedLayer);
+      set({ loadingSong: true });
+      try {
+        await controller.loadSong(selectedSong, selectedLayer);
+      } catch (e) {
+        console.error('Could not load song:', e);
+        controller.quit();
+        get().pushToast({
+          icon: '⚠️',
+          title: 'Could not load song',
+          desc: e instanceof Error ? e.message : 'Something went wrong loading this song',
+        });
+        set({ loadingSong: false });
+        return;
+      }
+      set({ loadingSong: false });
       controller.setSpeed(speed);
       controller.metronomeEnabled = metronome;
       set({
@@ -244,9 +333,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     getResults: () => controller.getResults(),
 
     returnToMenu: () => {
-      controller.inputHandler.stop();
-      controller.timingEngine.stop();
-      controller.audioEngine.releaseAll();
+      controller.quit();
       set({
         screen: 'songSelect',
         gameState: 'idle',
@@ -259,3 +346,8 @@ export const useGameStore = create<GameStore>((set, get) => {
     },
   };
 });
+
+// Lets automated browser tests drive and inspect the game in development builds
+if (import.meta.env.DEV) {
+  (window as unknown as { __keytar?: unknown }).__keytar = { store: useGameStore, controller };
+}
