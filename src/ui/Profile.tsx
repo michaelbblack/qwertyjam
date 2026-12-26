@@ -1,208 +1,164 @@
-import { useMemo } from 'react';
-import { motion } from 'framer-motion';
-import { useGameStore } from '../game/store';
-import { loadProgress, getLevelInfo, ACHIEVEMENTS } from '../game/progression';
+import { useEffect, useRef, useState, type CSSProperties, type JSX } from 'react';
 import { SONG_LIBRARY } from '../data/songs';
+import { ACHIEVEMENTS, getLevelInfo, loadProgress, type LifetimeStats } from '../game/progression';
+import { useGameStore, type Screen } from '../game/store';
+import { KEY_PRIORITY, useKeyScope } from './input/keyScope';
+import { Kbd } from './parts/Kbd';
+import { Legend } from './parts/Legend';
+import { focusWhenLive } from './parts/keyPart';
+import { songsPlayed, stickerProgress } from './profile/stickerProgress';
+import { cues } from './sound/cues';
+import { Sticker } from './stickers/Sticker';
+import './profile/profile.css';
+
+const COLUMNS = 6;
+const LEAN = [-7, 4, -3, 8, -5, 6, -9, 3, -4]; // degrees: stuck on by hand
+
+// Escape goes back to wherever the pass was opened from
+let cameFrom: Screen = 'title';
+useGameStore.subscribe((s, prev) => {
+  if (s.screen === 'profile' && prev.screen !== 'profile') cameFrom = prev.screen;
+});
 
 function formatPlayTime(sec: number): string {
   if (sec < 60) return `${sec}s`;
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m`;
-  const hr = Math.floor(min / 60);
-  return `${hr}h ${min % 60}m`;
+  return min < 60 ? `${min}m` : `${Math.floor(min / 60)}h ${min % 60}m`;
 }
 
-export function Profile() {
-  const setScreen = useGameStore(s => s.setScreen);
+function lifetimeAccuracy(s: LifetimeStats): number {
+  const notes = s.perfects + s.greats + s.goods + s.misses;
+  return notes ? (s.perfects * 100 + s.greats * 75 + s.goods * 50) / notes : 0;
+}
 
-  const progress = useMemo(() => loadProgress(), []);
-  const levelInfo = getLevelInfo(progress.xp);
-  const stats = progress.stats;
-  const unlockedCount = Object.keys(progress.achievements).length;
+// Where an arrow or Tab leads: rows of six, sideways runs on into the next row and round
+function nextSticker(e: KeyboardEvent, at: number): number | null {
+  const count = ACHIEVEMENTS.length;
+  switch (e.key) {
+    case 'ArrowRight':
+      return (at + 1) % count;
+    case 'ArrowLeft':
+      return (at - 1 + count) % count;
+    case 'Tab':
+      return (at + (e.shiftKey ? -1 : 1) + count) % count;
+    case 'ArrowDown':
+      return Math.min(at + COLUMNS, count - 1);
+    case 'ArrowUp':
+      return at >= COLUMNS ? at - COLUMNS : at;
+    default:
+      return null;
+  }
+}
 
-  const totalHits = stats.perfects + stats.greats + stats.goods;
-  const lifetimeAccuracy = totalHits + stats.misses > 0
-    ? ((stats.perfects * 100 + stats.greats * 75 + stats.goods * 50) / (totalHits + stats.misses))
-    : 0;
+// Your laminate on its strap, and the inside of a case lid covered in stickers
+export function Profile(): JSX.Element {
+  const setScreen = useGameStore((s) => s.setScreen);
+  const [progress] = useState(loadProgress);
+  const [picked, setPicked] = useState(0);
+  const grid = useRef<HTMLDivElement>(null);
+  const { stats } = progress;
+  const { level, intoLevel, neededForNext, progress: throughLevel } = getLevelInfo(progress.xp);
+  const current = ACHIEVEMENTS[picked];
+  const has = (id: string) => Boolean(progress.achievements[id]);
+
+  const numbers: Array<[value: string, label: string]> = [
+    [stats.plays.toLocaleString('en-US'), stats.plays === 1 ? 'show' : 'shows'],
+    [stats.notesHit.toLocaleString('en-US'), 'notes hit'],
+    [`${lifetimeAccuracy(stats).toFixed(1)}%`, 'accuracy'],
+    [stats.bestCombo.toLocaleString('en-US'), 'best combo'],
+    [formatPlayTime(stats.playTimeSec), 'on stage'],
+    [stats.fullCombos.toLocaleString('en-US'), 'full combos'],
+    [stats.sRanks.toLocaleString('en-US'), 'S grades'],
+    [String(songsPlayed(progress)), `of ${SONG_LIBRARY.length} songs`],
+  ];
+
+  const look = (i: number) => {
+    if (i === picked) return;
+    setPicked(i);
+    cues.tape();
+    cues.move(i);
+  };
+
+  useEffect(() => {
+    const button = grid.current?.children[picked];
+    if (button instanceof HTMLElement) return focusWhenLive(button);
+  }, [picked]);
+
+  const leave = () => {
+    cues.latch();
+    setScreen(cameFrom);
+  };
+
+  useKeyScope(KEY_PRIORITY.screen, (e) => {
+    if (e.key === 'Escape') {
+      if (!e.repeat) leave();
+      return;
+    }
+    const next = nextSticker(e, picked);
+    if (next !== null) look(next);
+  });
+
+  const missing = stickerProgress(current.id, progress, level);
 
   return (
-    <div style={{
-      maxWidth: '760px',
-      margin: '0 auto',
-      padding: '40px 20px 60px',
-      fontFamily: '"JetBrains Mono", monospace',
-    }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '32px' }}>
-        <button
-          onClick={() => setScreen('title')}
-          style={{
-            background: 'none',
-            border: '1px solid rgba(255,255,255,0.2)',
-            color: 'rgba(255,255,255,0.6)',
-            padding: '8px 16px',
-            borderRadius: '8px',
-            cursor: 'pointer',
-            fontFamily: 'inherit',
-            fontSize: '13px',
-          }}
-        >
-          ← Back
-        </button>
-        <h1 style={{ fontSize: '20px', fontWeight: 800, color: '#fff', margin: 0, letterSpacing: '2px' }}>
-          PROFILE
-        </h1>
-        <div style={{ width: '80px' }} />
-      </div>
-
-      {/* Level card */}
-      <motion.div
-        initial={{ opacity: 0, y: -16 }}
-        animate={{ opacity: 1, y: 0 }}
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: '24px',
-          background: 'linear-gradient(135deg, rgba(96,165,250,0.08), rgba(192,132,252,0.08))',
-          border: '1px solid rgba(255,255,255,0.1)',
-          borderRadius: '16px',
-          padding: '24px',
-          marginBottom: '24px',
-        }}
-      >
-        <div style={{
-          width: '84px',
-          height: '84px',
-          borderRadius: '50%',
-          border: '3px solid #c084fc',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: 'rgba(192,132,252,0.1)',
-          boxShadow: '0 0 30px rgba(192,132,252,0.2)',
-          flexShrink: 0,
-        }}>
-          <div style={{ fontSize: '28px', fontWeight: 800, color: '#c084fc', lineHeight: 1 }}>
-            {levelInfo.level}
+    <main className="screen wall">
+      <section className="lam" aria-label="Your pass">
+        <i className="strap" />
+        <div className="face">
+          <h1>All areas</h1>
+          <p>Every stage you have earned</p>
+          <div className={level > 99 ? 'lv long' : 'lv'}>
+            <small>Level</small>
+            {level}
           </div>
-          <div style={{ fontSize: '8px', color: '#c084fc', letterSpacing: '1px', marginTop: '2px' }}>
-            LEVEL
+          <div className="xpbar">
+            <i style={{ width: `${throughLevel * 100}%` }} />
           </div>
+          <p>
+            {(neededForNext - intoLevel).toLocaleString('en-US')} XP to level {level + 1}
+          </p>
         </div>
-        <div style={{ flex: 1 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: 'rgba(255,255,255,0.5)', marginBottom: '6px' }}>
-            <span>{progress.xp.toLocaleString()} XP total</span>
-            <span>{levelInfo.intoLevel.toLocaleString()} / {levelInfo.neededForNext.toLocaleString()} to level {levelInfo.level + 1}</span>
-          </div>
-          <div style={{ height: '10px', background: 'rgba(255,255,255,0.06)', borderRadius: '5px', overflow: 'hidden' }}>
-            <motion.div
-              initial={{ width: 0 }}
-              animate={{ width: `${levelInfo.progress * 100}%` }}
-              transition={{ duration: 0.8, ease: 'easeOut' }}
-              style={{
-                height: '100%',
-                background: 'linear-gradient(90deg, #60a5fa, #c084fc)',
-                borderRadius: '5px',
-              }}
-            />
-          </div>
+      </section>
+      <section className="lidin" aria-label="Stats and stickers">
+        <div className="stats">
+          {numbers.map(([value, label]) => (
+            <span key={label}>
+              <b>{value}</b>
+              {label}
+            </span>
+          ))}
         </div>
-      </motion.div>
-
-      {/* Lifetime stats */}
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.1 }}
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(4, 1fr)',
-          gap: '10px',
-          marginBottom: '24px',
-        }}
-      >
-        <Stat label="Plays" value={stats.plays} />
-        <Stat label="Notes Hit" value={stats.notesHit.toLocaleString()} />
-        <Stat label="Best Combo" value={stats.bestCombo} />
-        <Stat label="Play Time" value={formatPlayTime(stats.playTimeSec)} />
-        <Stat label="Songs Tried" value={`${SONG_LIBRARY.filter(song => stats.songsPlayed.includes(song.id)).length}/${SONG_LIBRARY.length}`} />
-        <Stat label="Lifetime Acc" value={`${lifetimeAccuracy.toFixed(1)}%`} />
-        <Stat label="Full Combos" value={stats.fullCombos} />
-        <Stat label="S Ranks" value={stats.sRanks} />
-      </motion.div>
-
-      {/* Achievements */}
-      <motion.div
-        initial={{ opacity: 0, y: 16 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.2 }}
-      >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: '12px' }}>
-          <h2 style={{ fontSize: '13px', fontWeight: 800, color: '#fff', margin: 0, letterSpacing: '2px', textTransform: 'uppercase' }}>
-            Achievements
-          </h2>
-          <span style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)' }}>
-            {unlockedCount} / {ACHIEVEMENTS.length}
+        <div className="sticker-grid" ref={grid}>
+          {ACHIEVEMENTS.map(({ id, name, desc }, i) => (
+            <button
+              key={id}
+              type="button"
+              tabIndex={i === picked ? 0 : -1}
+              className={`${has(id) ? '' : 'no'}${i === picked ? ' sel' : ''}`.trim()}
+              style={{ '--r': `${LEAN[i % LEAN.length]}deg` } as CSSProperties}
+              aria-label={`${name}, ${has(id) ? 'earned' : 'not earned yet'}: ${desc}`}
+              onPointerEnter={() => look(i)}
+              onFocus={() => look(i)}
+              onClick={() => look(i)}
+            >
+              <Sticker id={id} earned={has(id)} />
+            </button>
+          ))}
+        </div>
+        <div className="about" aria-live="polite">
+          <b>{current.name}</b>
+          <span>{current.desc}</span>
+          <em>{has(current.id) ? 'Earned' : `Not yet${missing ? `, ${missing}` : ''}`}</em>
+        </div>
+      </section>
+      <footer>
+        <Legend items={[{ keys: '\u2190 \u2192 \u2191 \u2193', label: 'look at a sticker' }]} />
+        <button type="button" className="legend wall-back" tabIndex={-1} onClick={leave}>
+          <span>
+            <Kbd>Esc</Kbd> back
           </span>
-        </div>
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-          gap: '8px',
-        }}>
-          {ACHIEVEMENTS.map((ach) => {
-            const unlocked = !!progress.achievements[ach.id];
-            return (
-              <div
-                key={ach.id}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '12px',
-                  background: unlocked ? 'rgba(192,132,252,0.08)' : 'rgba(255,255,255,0.02)',
-                  border: `1px solid ${unlocked ? 'rgba(192,132,252,0.35)' : 'rgba(255,255,255,0.06)'}`,
-                  borderRadius: '10px',
-                  padding: '10px 14px',
-                  opacity: unlocked ? 1 : 0.55,
-                }}
-              >
-                <div style={{
-                  fontSize: '20px',
-                  filter: unlocked ? 'none' : 'grayscale(1)',
-                }}>
-                  {ach.icon}
-                </div>
-                <div>
-                  <div style={{ fontSize: '12px', fontWeight: 700, color: unlocked ? '#fff' : 'rgba(255,255,255,0.5)' }}>
-                    {ach.name}
-                  </div>
-                  <div style={{ fontSize: '9px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
-                    {ach.desc}
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </motion.div>
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: string | number }) {
-  return (
-    <div style={{
-      background: 'rgba(255,255,255,0.03)',
-      border: '1px solid rgba(255,255,255,0.06)',
-      borderRadius: '10px',
-      padding: '14px 10px',
-      textAlign: 'center',
-    }}>
-      <div style={{ fontSize: '18px', fontWeight: 800, color: '#fff' }}>{value}</div>
-      <div style={{ fontSize: '8px', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase', letterSpacing: '1px', marginTop: '4px' }}>
-        {label}
-      </div>
-    </div>
+        </button>
+      </footer>
+    </main>
   );
 }

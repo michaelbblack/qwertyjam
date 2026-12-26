@@ -1,203 +1,145 @@
-import { useMemo } from 'react';
-import { motion } from 'framer-motion';
+import { useEffect, useRef, useState, type JSX } from 'react';
+import { DEFAULT_KEYMAP, codeToKey } from '../data/keymap';
 import { useGameStore } from '../game/store';
-import { loadProgress, getLevelInfo } from '../game/progression';
+import { KEY_PRIORITY, useKeyScope } from './input/keyScope';
+import { TapeMenu, type KeyPart } from './parts/TapeMenu';
+import { cues } from './sound/cues';
+import { ROW_CHARS, ROW_STAGGER, rowOf } from './theme/tokens';
+import { fontsLoaded, fontsReady } from './theme/fonts';
+import { TitleStage, WORD } from './title/TitleStage';
+import './title.css';
 
-const ORBS = [
-  { color: '#60a5fa', size: 360, x: '12%', y: '18%', duration: 14 },
-  { color: '#c084fc', size: 300, x: '72%', y: '60%', duration: 18 },
-  { color: '#f472b6', size: 240, x: '55%', y: '10%', duration: 22 },
-];
+const OPENING_MS = 900; // from the last letter of the name to the set list
+const SETTINGS_COVER_MS = 400; // the desk has slid all the way over the sign
 
-export function TitleScreen() {
-  const setScreen = useGameStore(s => s.setScreen);
-  const setSettingsOpen = useGameStore(s => s.setSettingsOpen);
+const NUMBER_ROW = 3;
 
-  const levelInfo = useMemo(() => getLevelInfo(loadProgress().xp), []);
+const PROFILE = 1; // its place in the menu
+let backFromProfile = false; // so closing the profile returns to its own tape
+
+// How far the name is spelled after this key
+function spell(done: number, key: string): number {
+  if (key === WORD[done]) return done + 1;
+  return key === WORD[0] ? 1 : 0;
+}
+
+export function TitleScreen(): JSX.Element {
+  const setScreen = useGameStore((s) => s.setScreen);
+  const setSettingsOpen = useGameStore((s) => s.setSettingsOpen);
+  const settingsOpen = useGameStore((s) => s.settingsOpen);
+  const audio = useGameStore((s) => s.controller.audioEngine);
+
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [stage, setStage] = useState<TitleStage | null>(null);
+  const menu = useRef<KeyPart>(null);
+  const [spelled, setSpelled] = useState(0);
+  const [start] = useState(() => (backFromProfile ? PROFILE : 0));
+  const finished = spelled === WORD.length;
+
+  useEffect(() => {
+    if (!canvas.current) return;
+    const built = new TitleStage(canvas.current);
+    let gone = false;
+    let resizeTimer: ReturnType<typeof setTimeout>;
+    const onResize = () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => built.resize(), 120);
+    };
+    void fontsReady().then(() => {
+      if (gone) return;
+      built.resize();
+      setStage(built);
+      window.addEventListener('resize', onResize);
+      // The sign is cut out of its typeface, so cut it again if that came late
+      if (!document.fonts.check('900 40px "Big Shoulders Display"')) void fontsLoaded().then(() => !gone && built.resize());
+    });
+    return () => {
+      gone = true;
+      clearTimeout(resizeTimer);
+      window.removeEventListener('resize', onResize);
+      built.dispose();
+    };
+  }, []);
+
+  // No need to animate a sign nobody can see
+  useEffect(() => {
+    if (!stage) return;
+    if (!settingsOpen) {
+      stage.start();
+      return () => stage.stop();
+    }
+    const timer = setTimeout(() => stage.stop(), SETTINGS_COVER_MS);
+    stage.start();
+    return () => {
+      clearTimeout(timer);
+      stage.stop();
+    };
+  }, [stage, settingsOpen]);
+
+  useEffect(() => {
+    backFromProfile = false;
+  }, []);
+
+  const openProfile = () => {
+    backFromProfile = true;
+    setScreen('profile');
+  };
+
+  // Typing the whole name opens the show
+  useEffect(() => {
+    if (!finished || settingsOpen) return;
+    const timer = setTimeout(() => setScreen('songSelect'), OPENING_MS);
+    return () => clearTimeout(timer);
+  }, [finished, settingsOpen, setScreen]);
+
+  const playKey = (key: string) => {
+    const row = rowOf(key);
+    if (row === null || row === NUMBER_ROW) return;
+    // The first key press is also what allows sound at all
+    void audio.init().then(() => audio.playNote(DEFAULT_KEYMAP[key], '8n', 0.7), (e) => console.warn('No sound:', e));
+    stage?.play(key, ROW_CHARS[row].indexOf(key) + ROW_STAGGER[row] + 0.5 - 5.375, row);
+    if (finished) return;
+    const next = spell(spelled, key);
+    if (next > spelled) cues.lamp(spelled, next === WORD.length);
+    if (next === WORD.length) stage?.finale();
+    setSpelled(next);
+  };
+
+  useKeyScope(KEY_PRIORITY.screen, (e) => {
+    if (menu.current?.key(e)) return;
+    const key = codeToKey(e.code);
+    if (key && !e.repeat) playKey(key);
+  });
 
   return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: '100vh',
-      fontFamily: '"JetBrains Mono", monospace',
-      padding: '20px',
-      position: 'relative',
-      overflow: 'hidden',
-    }}>
-      {/* Ambient background orbs */}
-      {ORBS.map((orb, i) => (
-        <motion.div
-          key={i}
-          animate={{
-            x: [0, 40, -30, 0],
-            y: [0, -30, 25, 0],
-          }}
-          transition={{ repeat: Infinity, duration: orb.duration, ease: 'easeInOut' }}
-          style={{
-            position: 'absolute',
-            left: orb.x,
-            top: orb.y,
-            width: orb.size,
-            height: orb.size,
-            borderRadius: '50%',
-            background: `radial-gradient(circle, ${orb.color}18 0%, transparent 70%)`,
-            pointerEvents: 'none',
-          }}
-        />
-      ))}
-
-      {/* Logo */}
-      <motion.div
-        initial={{ opacity: 0, y: -30 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6 }}
-        style={{ textAlign: 'center', marginBottom: '16px' }}
-      >
-        <h1 style={{
-          fontSize: '72px',
-          fontWeight: 800,
-          margin: 0,
-          background: 'linear-gradient(135deg, #60a5fa, #c084fc, #f472b6)',
-          WebkitBackgroundClip: 'text',
-          WebkitTextFillColor: 'transparent',
-          letterSpacing: '-2px',
-          lineHeight: 1,
-        }}>
-          KEYTAR
-        </h1>
-        <div style={{
-          fontSize: '13px',
-          color: 'rgba(255,255,255,0.4)',
-          letterSpacing: '8px',
-          textTransform: 'uppercase',
-          marginTop: '8px',
-        }}>
-          Musical Typing
-        </div>
-      </motion.div>
-
-      {/* Subtitle */}
-      <motion.p
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.3, duration: 0.6 }}
-        style={{
-          color: 'rgba(255,255,255,0.35)',
-          fontSize: '14px',
-          maxWidth: '400px',
-          textAlign: 'center',
-          lineHeight: 1.6,
-          marginBottom: '48px',
-        }}
-      >
-        Your keyboard is an instrument. Type melodies from your favorite songs.
-      </motion.p>
-
-      {/* Buttons */}
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.5, duration: 0.5 }}
-        style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '260px' }}
-      >
-        <button
-          onClick={() => setScreen('songSelect')}
-          style={{
-            background: 'linear-gradient(135deg, #60a5fa, #c084fc)',
-            border: 'none',
-            borderRadius: '12px',
-            padding: '18px',
-            color: '#fff',
-            fontSize: '16px',
-            fontWeight: 800,
-            fontFamily: 'inherit',
-            cursor: 'pointer',
-            letterSpacing: '3px',
-            textTransform: 'uppercase',
-          }}
-        >
-          PLAY
-        </button>
-        <div style={{ display: 'flex', gap: '12px' }}>
-          <button
-            onClick={() => setScreen('profile')}
-            style={{
-              flex: 1,
-              background: 'rgba(255,255,255,0.05)',
-              border: '1px solid rgba(255,255,255,0.15)',
-              borderRadius: '12px',
-              padding: '14px',
-              color: 'rgba(255,255,255,0.75)',
-              fontSize: '12px',
-              fontWeight: 700,
-              fontFamily: 'inherit',
-              cursor: 'pointer',
-              letterSpacing: '2px',
-              textTransform: 'uppercase',
-            }}
-          >
-            Profile{levelInfo.level > 1 ? ` · LV ${levelInfo.level}` : ''}
-          </button>
-          <button
-            onClick={() => setSettingsOpen(true)}
-            style={{
-              flex: 1,
-              background: 'rgba(255,255,255,0.05)',
-              border: '1px solid rgba(255,255,255,0.15)',
-              borderRadius: '12px',
-              padding: '14px',
-              color: 'rgba(255,255,255,0.75)',
-              fontSize: '12px',
-              fontWeight: 700,
-              fontFamily: 'inherit',
-              cursor: 'pointer',
-              letterSpacing: '2px',
-              textTransform: 'uppercase',
-            }}
-          >
-            Settings
-          </button>
-        </div>
-      </motion.div>
-
-      {/* Keyboard hint */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.8, duration: 0.6 }}
-        style={{
-          marginTop: '64px',
-          display: 'flex',
-          gap: '6px',
-          alignItems: 'center',
-        }}
-      >
-        {['A', 'S', 'D', 'F', 'G', 'H', 'J', 'K'].map((key, i) => (
-          <motion.div
-            key={key}
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 0.4, y: 0 }}
-            transition={{ delay: 1 + i * 0.05 }}
-            style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '6px',
-              border: '1px solid rgba(255,255,255,0.15)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '13px',
-              fontWeight: 600,
-              color: 'rgba(255,255,255,0.4)',
-            }}
-          >
-            {key}
-          </motion.div>
+    <main className="screen title">
+      <canvas ref={canvas} aria-hidden="true" />
+      <h1 className="sr">KEYTAR</h1>
+      <p className="tagline">
+        You already know the instrument.
+        <br />
+        It has been under your fingers for years.
+      </p>
+      <TapeMenu
+        ref={menu}
+        label="Main menu"
+        autoFocus
+        start={start}
+        items={[
+          { label: 'Play', note: 'pick a song', primary: true, onSelect: () => setScreen('songSelect') },
+          { label: 'Profile', note: 'your pass', onSelect: openProfile },
+          { label: 'Settings', note: 'sound check', onSelect: () => setSettingsOpen(true) },
+        ]}
+      />
+      <p className="title-keys">
+        Type it. It plays.
+        <br />
+        {[...WORD.toUpperCase()].map((letter, i) => (
+          <span key={i} className={i < spelled ? 'on' : undefined}>
+            {letter}
+          </span>
         ))}
-      </motion.div>
-    </div>
+      </p>
+    </main>
   );
 }

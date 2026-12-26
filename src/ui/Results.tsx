@@ -1,360 +1,221 @@
-import { useMemo, useState, useEffect } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { motion } from 'framer-motion';
 import { useGameStore } from '../game/store';
-import type { LetterGrade } from '../engine/ScoreEngine';
+import { getRecord } from '../game/records';
+import { KEY_PRIORITY, useKeyScope } from './input/keyScope';
+import { TapeMenu, type KeyPart, type TapeItem } from './parts/TapeMenu';
+import { CrowdStrip, type CrowdStripHandle } from './results/CrowdStrip';
+import { KeyReport, type KeyReportHandle } from './results/KeyReport';
+import { Pace } from './results/pace';
+import { previousBestAccuracy } from './results/previousBest';
+import { Replay } from './results/replay';
+import { ResultScene } from './results/ResultScene';
+import { playReveal, type RevealStage } from './results/reveal';
+import { describeRun, slowerSpeed, type ResultRun } from './results/run';
+import { SettlementSheet, type SheetHandle } from './results/SettlementSheet';
+import { Sticker } from './stickers/Sticker';
+import { fontsReady } from './theme/fonts';
+import { stickerMotion } from './theme/motion';
+import { useDirector } from './transition/Director';
+import './results/results.css';
 
-const GRADE_COLORS: Record<LetterGrade, string> = {
-  S: '#fbbf24',
-  A: '#34d399',
-  B: '#60a5fa',
-  C: '#c084fc',
-  D: '#f97316',
-  F: '#ef4444',
-};
+const GRADE_C = 2;
+const GRADE_B = 3;
+const HEADLINE_REM = 3.7;
+const BUTTON_GUARD_MS = 320; // an Enter meant to skip must not press a button that has only just appeared
+const OPENING_SEC = 7; // of a full combo, played back by the instrument itself
+const OPENING_VELOCITY = 0.45;
 
-const GRADE_LABELS: Record<LetterGrade, string> = {
-  S: 'SUPERSTAR',
-  A: 'AMAZING',
-  B: 'BRILLIANT',
-  C: 'COOL',
-  D: 'DECENT',
-  F: 'FAILED',
-};
-
-const TIMELINE_COLORS: Record<string, string> = {
-  perfect: '#34d399',
-  great: '#60a5fa',
-  good: '#fbbf24',
-  miss: '#ef4444',
-};
-
-// Animate a number from 0 to target after an initial delay
-function useCountUp(target: number, delayMs: number, durationMs = 1100): number {
-  const [value, setValue] = useState(0);
-  useEffect(() => {
-    let raf = 0;
-    let start: number | null = null;
-    const timer = setTimeout(() => {
-      const step = (ts: number) => {
-        if (start === null) start = ts;
-        const t = Math.min(1, (ts - start) / durationMs);
-        const eased = 1 - Math.pow(1 - t, 3);
-        setValue(Math.round(target * eased));
-        if (t < 1) raf = requestAnimationFrame(step);
-      };
-      raf = requestAnimationFrame(step);
-    }, delayMs);
-    return () => {
-      clearTimeout(timer);
-      cancelAnimationFrame(raf);
-    };
-  }, [target, delayMs, durationMs]);
-  return value;
+// Read once, when the screen mounts: the store clears all this when the next run is launched from here
+function readRun(): ResultRun | null {
+  const { earlyResults, getResults, recordInfo, progressInfo, controller } = useGameStore.getState();
+  const results = earlyResults ?? getResults();
+  if (!results) return null;
+  const { song, layerIndex } = results;
+  return describeRun({
+    results,
+    early: earlyResults !== null,
+    recordInfo,
+    progressInfo,
+    previousBest: earlyResults
+      ? (getRecord(song.id, layerIndex)?.accuracy ?? null)
+      : previousBestAccuracy(song.id, layerIndex),
+    keyForNote: (note) => controller.getKeyForNote(note),
+  });
 }
 
-export function Results() {
-  const getResults = useGameStore(s => s.getResults);
-  const returnToMenu = useGameStore(s => s.returnToMenu);
-  const selectSong = useGameStore(s => s.selectSong);
-  const startGame = useGameStore(s => s.startGame);
-  const recordInfo = useGameStore(s => s.recordInfo);
-  const progressInfo = useGameStore(s => s.progressInfo);
+export function Results(): JSX.Element | null {
+  const [run] = useState(readRun);
+  const returnToMenu = useGameStore((s) => s.returnToMenu);
 
-  const results = useMemo(() => getResults(), [getResults]);
-  const displayScore = useCountUp(results?.score.score ?? 0, 600);
+  useEffect(() => {
+    if (!run) returnToMenu(); // nothing was played
+  }, [run, returnToMenu]);
 
-  if (!results) return null;
+  return run && <Settlement run={run} />;
+}
 
-  const { song, layerIndex, score, grade, speed, timeline, duration } = results;
-  const gradeColor = GRADE_COLORS[grade];
-  const fullCombo = score.misses === 0 && score.totalNotes > 0;
-  const newRecord = !!recordInfo && !recordInfo.firstPlay && recordInfo.newBestScore;
-  const leveledUp = !!progressInfo && progressInfo.levelAfter > progressInfo.levelBefore;
+function Settlement({ run }: { run: ResultRun }): JSX.Element {
+  const { covered, launch } = useDirector();
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const sheet = useRef<SheetHandle>(null);
+  const strip = useRef<CrowdStripHandle>(null);
+  const report = useRef<KeyReportHandle>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const menu = useRef<KeyPart>(null);
+  const pace = useRef<Pace>(null);
+  const replay = useRef<Replay>(null);
+  const buttonsLiveAt = useRef(0);
 
-  const handleRetry = async () => {
-    selectSong(song, layerIndex);
-    await startGame();
+  const [headline, setHeadline] = useState(false);
+  const [stamped, setStamped] = useState(false);
+  const [reported, setReported] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [xpCounted, setXpCounted] = useState(false);
+  const [stuck, setStuck] = useState(false);
+  const [walking, setWalking] = useState(false);
+  const award = run.achievements[0];
+
+  useEffect(() => {
+    if (!canvas.current) return;
+    const scene = new ResultScene(canvas.current, run);
+    const player = new Replay(run, useGameStore.getState().controller.audioEngine, (lit) => report.current?.light(lit));
+    const clock = new Pace();
+    pace.current = clock;
+    replay.current = player;
+    const stage: RevealStage = {
+      flick: (grade) => scene.flick(grade),
+      dark: () => scene.dark(),
+      slam: () => scene.slam(),
+      partial: () => scene.partial(),
+      headline: () => setHeadline(true),
+      sheet: () => sheet.current?.drop(),
+      score: (points) => sheet.current?.score(points),
+      row: (pair) => sheet.current?.row(pair),
+      strip: () => sheet.current?.strip(),
+      growStrip: (share) => strip.current?.grow(share),
+      wholeSheet: () => sheet.current?.whole(),
+      stamp: () => setStamped(true),
+      keyReport: () => setReported(true),
+      ready: () => {
+        setReady(true);
+        if (run.fullCombo) player.play(0, OPENING_SEC, OPENING_VELOCITY);
+      },
+      xpLine: () => setXpCounted(true),
+      xpBar: (fraction, ms) => sheet.current?.xpBar(fraction, ms),
+      level: (level) => sheet.current?.level(level),
+      sticker: () => setStuck(true),
+      finished: () => {
+        const shownAchievementId = run.early ? null : (run.achievements[0]?.id ?? null);
+        window.dispatchEvent(new CustomEvent('keytar:reveal-done', { detail: { shownAchievementId } }));
+      },
+    };
+    void playReveal(run, stage, clock);
+    return () => {
+      clock.stop();
+      player.stop();
+      scene.dispose();
+    };
+  }, [run]);
+
+  // The longest lines get smaller type, so they stay clear of the sticker, or of the sheet when there is none
+  useLayoutEffect(() => {
+    const el = title.current;
+    if (!el) return;
+    const room = award && run.grade >= GRADE_C ? 31.5 : 40;
+    const fit = () => {
+      el.style.fontSize = '';
+      const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+      const shrink = (room * rem) / el.offsetWidth;
+      if (shrink < 1) el.style.fontSize = `${HEADLINE_REM * shrink}rem`;
+    };
+    fit();
+    void fontsReady().then(fit);
+  }, [run, award]);
+
+  // Counted from when the buttons are really there, however slow the frame
+  useLayoutEffect(() => {
+    if (ready) buttonsLiveAt.current = performance.now() + BUTTON_GUARD_MS;
+  }, [ready]);
+
+  // On the way out the instrument stops playing by itself
+  useEffect(() => {
+    if (covered) replay.current?.stop();
+  }, [covered]);
+
+  const items = useMemo((): TapeItem[] => {
+    const { selectSong, setSpeed, startGame, returnToMenu } = useGameStore.getState();
+    const playAt = (speed: number) => (button: HTMLButtonElement) => {
+      selectSong(run.song, run.layerIndex);
+      setSpeed(speed);
+      void launch(button.getBoundingClientRect(), () => startGame());
+    };
+    const setList: TapeItem = { label: 'Set list', note: 'pick another', onSelect: () => returnToMenu() };
+    if (run.early) return [{ label: 'From the top', note: 'play the whole set', onSelect: playAt(run.speed) }, setList];
+    const encore: TapeItem = { label: 'Encore', note: 'play it again', onSelect: playAt(run.speed) };
+    const slow = slowerSpeed(run.speed);
+    if (run.grade >= GRADE_B || slow === null) return [encore, setList];
+    const slower: TapeItem = { label: 'Slower', note: `at ${slow.toFixed(2)}×`, onSelect: playAt(slow) };
+    return run.grade < GRADE_C ? [slower, encore, setList] : [encore, slower, setList];
+  }, [run, launch]);
+
+  const onWalk = (on: boolean) => {
+    setWalking(on);
+    if (!on) menu.current?.focus();
   };
 
+  useKeyScope(KEY_PRIORITY.screen, (e) => {
+    if (walking) {
+      strip.current?.key(e);
+      return;
+    }
+    if (e.repeat) return;
+    if (e.key === 'Escape') {
+      useGameStore.getState().returnToMenu();
+      return;
+    }
+    const confirm = e.key === 'Enter' || e.key === ' ';
+    if (!ready) {
+      if (confirm) pace.current?.skip();
+      return;
+    }
+    if (confirm && performance.now() < buttonsLiveAt.current) {
+      buttonsLiveAt.current = performance.now() + 200; // still hammering: wait for a pause
+      return;
+    }
+    if (e.key === 'ArrowUp') strip.current?.enter();
+    else menu.current?.key(e);
+  });
+
+  const dead = !run.early && run.grade < GRADE_C;
   return (
-    <div style={{
-      maxWidth: '620px',
-      margin: '0 auto',
-      padding: '48px 20px 60px',
-      fontFamily: '"JetBrains Mono", monospace',
-      textAlign: 'center',
-    }}>
-      {/* Song info */}
-      <motion.div
-        initial={{ opacity: 0, y: -20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.1 }}
-      >
-        <div style={{ fontSize: '13px', color: 'rgba(255,255,255,0.4)', marginBottom: '4px' }}>
-          {song.layers[layerIndex].name} {speed !== 1 && `@ ${speed.toFixed(2)}x`}
-        </div>
-        <h1 style={{ margin: 0, fontSize: '24px', fontWeight: 800, color: '#fff' }}>
-          {song.title}
-        </h1>
-        <p style={{ margin: '4px 0 0', fontSize: '14px', color: 'rgba(255,255,255,0.5)' }}>
-          {song.artist}
-        </p>
-      </motion.div>
-
-      {/* Grade */}
-      <motion.div
-        initial={{ scale: 0, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
-        transition={{ delay: 0.4, type: 'spring', stiffness: 200 }}
-        style={{
-          margin: '32px auto 24px',
-          width: '140px',
-          height: '140px',
-          borderRadius: '50%',
-          border: `3px solid ${gradeColor}`,
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          background: `${gradeColor}10`,
-          boxShadow: `0 0 40px ${gradeColor}30`,
-        }}
-      >
-        <div style={{ fontSize: '56px', fontWeight: 800, color: gradeColor, lineHeight: 1 }}>
-          {grade}
-        </div>
-        <div style={{ fontSize: '10px', color: gradeColor, letterSpacing: '2px', marginTop: '4px' }}>
-          {GRADE_LABELS[grade]}
-        </div>
-      </motion.div>
-
-      {/* Badges */}
-      {(fullCombo || newRecord) && (
-        <motion.div
-          initial={{ opacity: 0, scale: 0.7 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ delay: 0.55, type: 'spring', stiffness: 300 }}
-          style={{ display: 'flex', gap: '10px', justifyContent: 'center', marginBottom: '20px' }}
-        >
-          {newRecord && (
-            <span style={{
-              fontSize: '12px',
-              fontWeight: 800,
-              color: '#34d399',
-              border: '1px solid #34d39960',
-              background: '#34d39915',
-              borderRadius: '6px',
-              padding: '6px 14px',
-              letterSpacing: '2px',
-            }}>
-              ★ NEW RECORD
-            </span>
-          )}
-          {fullCombo && (
-            <span style={{
-              fontSize: '12px',
-              fontWeight: 800,
-              color: '#f59e0b',
-              border: '1px solid #f59e0b60',
-              background: '#f59e0b15',
-              borderRadius: '6px',
-              padding: '6px 14px',
-              letterSpacing: '2px',
-            }}>
-              ⚡ FULL COMBO
-            </span>
-          )}
-        </motion.div>
-      )}
-
-      {/* Score count-up */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 0.6 }}
-        style={{ marginBottom: '24px' }}
-      >
-        <div style={{ fontSize: '40px', fontWeight: 800, color: '#fff', fontVariantNumeric: 'tabular-nums' }}>
-          {displayScore.toLocaleString()}
-        </div>
-        <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', letterSpacing: '2px' }}>
-          POINTS
-        </div>
-        {recordInfo && !recordInfo.newBestScore && (
-          <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.3)', marginTop: '6px' }}>
-            Best: {recordInfo.record.score.toLocaleString()}
-          </div>
+    <section className={`screen results${dead ? ' dead' : ''}${walking ? ' walking' : ''}`} aria-labelledby="results-headline">
+      <canvas ref={canvas} className="house" aria-hidden="true" />
+      <div className={`gradecap${headline ? ' show' : ''}`}>
+        <p>{run.summary}</p>
+        <h1 ref={title} id="results-headline">{run.headline}</h1>
+      </div>
+      <KeyReport ref={report} run={run} shown={reported} />
+      <div className="award" aria-live="polite">
+        {stuck && award && (
+          <>
+            <motion.div variants={stickerMotion} initial="from" animate="shown">
+              <Sticker id={award.id} />
+            </motion.div>
+            <p>
+              <b>{award.name}</b>
+              {award.desc}
+            </p>
+          </>
         )}
-      </motion.div>
-
-      {/* Performance timeline */}
-      {timeline.length > 0 && duration > 0 && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 0.7 }}
-          style={{ marginBottom: '28px' }}
-        >
-          <div style={{ fontSize: '9px', color: 'rgba(255,255,255,0.35)', textTransform: 'uppercase', letterSpacing: '2px', marginBottom: '6px', textAlign: 'left' }}>
-            Timeline
-          </div>
-          <div style={{
-            position: 'relative',
-            height: '36px',
-            background: 'rgba(255,255,255,0.03)',
-            border: '1px solid rgba(255,255,255,0.07)',
-            borderRadius: '8px',
-            overflow: 'hidden',
-          }}>
-            {timeline.map((n, i) => (
-              <div
-                key={i}
-                style={{
-                  position: 'absolute',
-                  left: `${Math.min(99, (n.time / duration) * 100)}%`,
-                  top: n.grade === 'miss' ? '55%' : '20%',
-                  width: '3px',
-                  height: '25%',
-                  borderRadius: '2px',
-                  background: n.grade ? TIMELINE_COLORS[n.grade] : 'rgba(255,255,255,0.2)',
-                }}
-              />
-            ))}
-          </div>
-        </motion.div>
-      )}
-
-      {/* Stats grid */}
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.8 }}
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(4, 1fr)',
-          gap: '12px',
-          marginBottom: '16px',
-        }}
-      >
-        <StatBox label="Perfect" value={score.perfects} color="#34d399" />
-        <StatBox label="Great" value={score.greats} color="#60a5fa" />
-        <StatBox label="Good" value={score.goods} color="#fbbf24" />
-        <StatBox label="Miss" value={score.misses} color="#ef4444" />
-      </motion.div>
-
-      <motion.div
-        initial={{ opacity: 0, y: 20 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.9 }}
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, 1fr)',
-          gap: '12px',
-          marginBottom: '24px',
-        }}
-      >
-        <StatBox label="Accuracy" value={`${score.accuracy.toFixed(1)}%`} color="#c084fc" />
-        <StatBox label="Max Combo" value={score.maxCombo} color="#f59e0b" />
-        <StatBox label="Total Notes" value={score.totalNotes} color="rgba(255,255,255,0.5)" />
-      </motion.div>
-
-      {/* XP bar */}
-      {progressInfo && (
-        <motion.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ delay: 1 }}
-          style={{
-            background: 'rgba(255,255,255,0.03)',
-            border: '1px solid rgba(255,255,255,0.07)',
-            borderRadius: '10px',
-            padding: '14px 18px',
-            marginBottom: '32px',
-          }}
-        >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-            <span style={{ fontSize: '12px', fontWeight: 800, color: '#c084fc' }}>
-              +{progressInfo.xpGained} XP
-            </span>
-            <span style={{ fontSize: '11px', color: leveledUp ? '#fbbf24' : 'rgba(255,255,255,0.4)', fontWeight: leveledUp ? 800 : 400 }}>
-              {leveledUp
-                ? `🆙 LEVEL UP! ${progressInfo.levelBefore} → ${progressInfo.levelAfter}`
-                : `Level ${progressInfo.levelAfter}`}
-            </span>
-          </div>
-          <div style={{ height: '8px', background: 'rgba(255,255,255,0.06)', borderRadius: '4px', overflow: 'hidden' }}>
-            <motion.div
-              initial={{ width: 0 }}
-              animate={{ width: `${progressInfo.levelInfo.progress * 100}%` }}
-              transition={{ delay: 1.2, duration: 0.8, ease: 'easeOut' }}
-              style={{
-                height: '100%',
-                background: 'linear-gradient(90deg, #60a5fa, #c084fc)',
-                borderRadius: '4px',
-              }}
-            />
-          </div>
-        </motion.div>
-      )}
-
-      {/* Buttons */}
-      <motion.div
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ delay: 1.1 }}
-        style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}
-      >
-        <button
-          onClick={returnToMenu}
-          style={{
-            background: 'rgba(255,255,255,0.06)',
-            border: '1px solid rgba(255,255,255,0.15)',
-            borderRadius: '10px',
-            padding: '14px 28px',
-            color: '#fff',
-            fontSize: '14px',
-            fontWeight: 700,
-            fontFamily: 'inherit',
-            cursor: 'pointer',
-          }}
-        >
-          Song Select
-        </button>
-        <button
-          onClick={handleRetry}
-          style={{
-            background: 'linear-gradient(135deg, #60a5fa, #c084fc)',
-            border: 'none',
-            borderRadius: '10px',
-            padding: '14px 28px',
-            color: '#fff',
-            fontSize: '14px',
-            fontWeight: 700,
-            fontFamily: 'inherit',
-            cursor: 'pointer',
-          }}
-        >
-          Retry
-        </button>
-      </motion.div>
-    </div>
-  );
-}
-
-function StatBox({ label, value, color }: { label: string; value: string | number; color: string }) {
-  return (
-    <div style={{
-      background: 'rgba(255,255,255,0.03)',
-      borderRadius: '10px',
-      padding: '14px 8px',
-      border: '1px solid rgba(255,255,255,0.06)',
-    }}>
-      <div style={{ fontSize: '22px', fontWeight: 800, color }}>
-        {value}
       </div>
-      <div style={{ fontSize: '9px', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase', letterSpacing: '1px', marginTop: '4px' }}>
-        {label}
-      </div>
-    </div>
+      <SettlementSheet ref={sheet} run={run} stamped={stamped} xpCounted={xpCounted}>
+        <CrowdStrip ref={strip} run={run} replay={() => replay.current} active={ready} walking={walking} onWalk={onWalk} />
+      </SettlementSheet>
+      <div className="next">{ready && <TapeMenu ref={menu} items={items} row autoFocus label="What next" />}</div>
+      <p className="sr" role="status">
+        {ready && `${run.early ? run.summary : `Grade ${run.letter}`}. ${run.score.toLocaleString('en-US')} points. ${run.headline}.`}
+      </p>
+    </section>
   );
 }

@@ -1,0 +1,89 @@
+/* Results. Sizes in rem: 1rem is 16U. */
+.results { overflow: hidden; background: var(--ink); }
+.results > .house { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.results .gradecap { position: absolute; left: 5vw; bottom: calc(3.4vh + 11.4rem); width: 42vw; }
+.results .gradecap h1, .results .gradecap p {
+  width: max-content; margin-left: -.6rem; padding: .15rem .6rem; background: var(--ink); opacity: 0;
+}
+.results .gradecap h1 { font-size: 3.7rem; white-space: nowrap; transform: translateY(1rem); transition: .35s var(--snap); }
+.results .gradecap p { color: var(--dim); font-size: 1.15rem; font-weight: 600; transition: opacity .35s; }
+.results .gradecap.show h1, .results .gradecap.show p { opacity: 1; transform: none; }
+.results.dead .gradecap h1 { color: var(--alu-hi); }
+
+/* The sheet */
+.results .receipt {
+  --cut: 0px;
+  position: absolute; top: 3.4vh; right: 4.5vw; width: 31rem; padding: 1.6rem 1.8rem 1.3rem;
+  background: var(--paper); color: var(--pen); box-shadow: .6rem .8rem 0 #0008;
+  clip-path: inset(-2rem -2rem var(--cut) -2rem); transform: translateY(-120%) rotate(3deg);
+  transition: transform .5s var(--feed), clip-path .13s steps(4);
+}
+.results .receipt.in { transform: rotate(.7deg); }
+.results .receipt .tp { top: -.9rem; left: 39%; transform: rotate(-2deg); }
+.results .receipt header h2, .results .receipt header p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.results .receipt header h2 { font: 400 1.75rem/1.1 var(--f-hand); }
+.results .receipt header p { color: var(--pencil); font-weight: 600; }
+.results .score {
+  position: relative; display: flex; align-items: baseline; gap: .6rem;
+  margin: .7rem 0 .4rem; padding: .35rem 0; border-block: 3px solid var(--pen);
+}
+.results .score span { font: 900 4.6rem/.95 var(--f-num); }
+.results .score small { font-size: 1rem; font-weight: 600; }
+.results .score em {
+  position: absolute; top: .9rem; right: -.6rem; padding: .3rem .6rem; border: .22rem solid var(--stamp); color: var(--stamp);
+  font: 900 1.7rem/1 var(--f-stencil); opacity: 0; transform: rotate(-8deg) scale(2.6);
+  transition: transform .16s cubic-bezier(.6, 0, 1, .6), opacity .1s;
+}
+.results .score em.in { opacity: .92; transform: rotate(-8deg); }
+.results .receipt dl { display: grid; grid-template-columns: 1fr 1fr; column-gap: 1.8rem; }
+.results .receipt dl div {
+  display: flex; align-items: center; gap: .5rem; padding: .27rem 0; border-bottom: 1px dashed #1d171366;
+  font-size: 1.08rem; font-weight: 600;
+}
+.results .receipt dd { margin-left: auto; font-size: 1.3rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+.results .receipt dt svg { display: inline-block; width: 1rem; height: 1rem; margin-right: .35rem; vertical-align: -.12rem; }
+
+/* Crowd strip */
+.results .roar { margin-top: .8rem; }
+.results .roar canvas { display: block; width: 100%; height: 4.6rem; margin: .2rem 0; cursor: pointer; }
+.results .roar .lbl, .results .roar p { color: var(--pencil); font-size: .9rem; font-weight: 600; }
+.results .roar p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.results .roar p b { color: var(--pen); font-weight: 800; }
+.results .roar canvas:focus-visible { outline: none; }
+.results .roar.sel canvas { outline: .22rem solid var(--stamp); outline-offset: .2rem; }
+
+.results .xp { display: flex; align-items: center; gap: .9rem; margin-top: .55rem; font-size: 1rem; font-weight: 700; }
+.results .xpcol { flex: 1; }
+.results .xpbar { height: .95rem; background: #1d171330; }
+.results .xpbar i { display: block; height: 100%; background: var(--stamp); transition: width .6s cubic-bezier(.3, .8, .2, 1); }
+.results .xp strong { color: var(--stamp); font-weight: 800; }
+
+/* Key report: your instrument, seen from the front */
+.results .keysOut {
+  position: absolute; bottom: 3.4vh; left: 5vw; width: 29.5rem; margin-left: -.6rem; padding: .55rem .8rem .5rem;
+  border-top: .18rem solid #b9a88d; background: linear-gradient(var(--lacquer), #2b0f0a 30%, var(--lacquer-3));
+  clip-path: polygon(0 0, 97.5% 0, 100% 18%, 100% 100%, 0 100%); transform: translateY(130%); transition: transform .42s var(--snap);
+}
+.results .keysOut.in { transform: none; }
+.results .keysOut canvas { display: block; width: 100%; height: 8.1rem; }
+.results .keysOut p { margin-top: .35rem; color: #e3cfa8; font-size: .98rem; font-weight: 600; }
+.results .keysOut p b { color: #fff; font-weight: 800; }
+
+/* The first new achievement */
+.results .award { position: absolute; z-index: 2; top: 52vh; left: 44vw; width: 12.6vw; text-align: center; }
+.results .award .stkr { display: block; width: 8.6rem; margin: 0 auto; filter: drop-shadow(0 .3rem 0 #0009); }
+.results .award p {
+  margin-top: .3rem; padding: .35rem .5rem; background: var(--ink); font-size: .95rem; font-weight: 600; line-height: 1.25;
+  animation: result-rise .3s .25s both;
+}
+.results .award b { display: block; color: var(--select); font-size: 1.1rem; font-weight: 800; }
+@keyframes result-rise { from { opacity: 0; transform: translateY(.6rem); } }
+
+.results .next { position: absolute; right: 4.5vw; bottom: 4.2vh; }
+.results .next .tapes { gap: .4rem; }
+.results .next .tape { padding-right: 1.7rem; }
+.results .next .tape small { margin-left: .55rem; }
+/* While you walk the strip, no button is picked out */
+.results.walking .next .tape.sel { background: var(--paper); transform: rotate(var(--r)); }
+.results.walking .next .tape.sel small { color: var(--pencil); }

@@ -22,14 +22,21 @@ export interface BandSession {
 }
 
 // Real seconds of empty highway before an imported song's music starts
-const BAND_LEAD_IN_SEC = 2.5;
+export const BAND_LEAD_IN_SEC = 2.5;
 // If the player's part enters later than this, skip ahead instead of sitting through the intro
 const INTRO_SKIP_THRESHOLD_SEC = 10;
 // ...to the bar line at least this long before their first note
 const INTRO_RUN_UP_SEC = 5;
 
+// Resuming from a pause: at least this many real seconds of run-up before play picks up again
+const MIN_RUN_UP_SEC = 1.6;
+// The band needs a moment to seek before it sounds
+const BAND_SEEK_SEC = 0.35;
+// Same as the widest hit window in TimingEngine
+const HIT_WINDOW_SEC = 0.13;
+
 // Where in the song the band should come in for this layer
-function bandEntryPoint(song: Song, layerIndex: number): number {
+export function bandEntryPoint(song: Song, layerIndex: number): number {
   const first = song.layers[layerIndex]?.notes[0];
   if (!first || first.beat < INTRO_SKIP_THRESHOLD_SEC) return 0;
   const target = first.beat - INTRO_RUN_UP_SEC;
@@ -95,6 +102,10 @@ export class GameController {
   // Bumped whenever a run is loaded or abandoned, so a stale countdown can't start playing
   private runId = 0;
   private bandMetronomeOn = false;
+  // Schedule time at which play really resumes after a pause, or null. It stays set for one hit
+  // window past that moment, and across another pause: it may move later, never earlier.
+  runUpUntil: number | null = null;
+  private pausedAt = 0; // schedule time when the show was paused
 
   constructor() {
     this.audioEngine = new AudioEngine();
@@ -142,6 +153,7 @@ export class GameController {
 
   async loadSong(song: Song, layerIndex = 0): Promise<void> {
     this.runId++;
+    this.runUpUntil = null;
     this.setState('loading');
 
     // Release any sustained notes from a previous song, and silence a previous band
@@ -243,7 +255,7 @@ export class GameController {
     if (!note) return;
 
     const currentTime = this.timingEngine.getCurrentTime() - this.inputOffsetMs / 1000;
-    const result = this.timingEngine.gradeInput(note, currentTime);
+    const result = this.mayGrade(note, currentTime) ? this.timingEngine.gradeInput(note, currentTime) : null;
 
     if (result) {
       const scoreState = this.scoreEngine.registerHit(result.grade);
@@ -281,6 +293,14 @@ export class GameController {
     }
   }
 
+  // During a run-up the player is playing along with notes that are already judged. A press belongs to
+  // the nearest note of its pitch: only a live note within the hit window may be graded.
+  private mayGrade(note: string, time: number): boolean {
+    if (this.runUpUntil === null || time >= this.runUpUntil + HIT_WINDOW_SEC) return true;
+    const near = this.timingEngine.peekNearest(note, time);
+    return near !== null && !near.judged && Math.abs(near.deltaMs) <= HIT_WINDOW_SEC * 1000;
+  }
+
   private handleKeyRelease(event: KeyEvent): void {
     const note = this.heldNotes.get(event.key);
     if (note) {
@@ -305,6 +325,11 @@ export class GameController {
         const ts = this.currentSong?.timeSignature?.[0] ?? 4;
         this.audioEngine.playMetronomeTick(beat % ts === 0);
       }
+    }
+
+    if (this.runUpUntil !== null) {
+      const heard = this.timingEngine.getCurrentTime() - this.inputOffsetMs / 1000;
+      if (heard >= this.runUpUntil + HIT_WINDOW_SEC) this.runUpUntil = null;
     }
 
     // Check for missed notes
@@ -335,6 +360,7 @@ export class GameController {
   };
 
   private endGame(): void {
+    this.runUpUntil = null;
     this.inputHandler.stop();
     this.timingEngine.stop();
     this.band?.stop();
@@ -350,6 +376,7 @@ export class GameController {
   // Abandon the current run from any state (countdown, playing or paused) and go quiet
   quit(): void {
     this.runId++;
+    this.runUpUntil = null;
     if (this.countdownTimer) {
       clearTimeout(this.countdownTimer);
       this.countdownTimer = null;
@@ -381,6 +408,7 @@ export class GameController {
 
   pause(): void {
     if (this.state !== 'playing') return;
+    this.pausedAt = this.timingEngine.getCurrentTime(); // reads 0 once stopped
     this.inputHandler.stop();
     this.band?.pause();
     this.timingEngine.stop();
@@ -398,6 +426,36 @@ export class GameController {
     this.setState('playing');
     this.band?.resume();
     this.timingEngine.resume();
+    this.continuePlaying();
+  }
+
+  // Resume with a count-in: go back a few beats and let the notes already judged come past again.
+  // Pausing again during the run-up lands on the same resume point, so it can be repeated freely.
+  resumeWithRunUp(beats = 3): void {
+    if (this.state !== 'paused' || !this.currentSong) return;
+    const speed = this.timingEngine.speedMultiplier;
+    const leadInEnd = this.band ? bandEntryPoint(this.currentSong, this.currentLayer) / speed : 0;
+    if (this.runUpUntil === null && this.pausedAt <= leadInEnd) {
+      this.resume();
+      return;
+    }
+
+    const at = Math.max(this.pausedAt, this.runUpUntil ?? -Infinity);
+    const run = Math.max((beats * 60) / (this.currentSong.bpm * speed), MIN_RUN_UP_SEC);
+    this.runUpUntil = at;
+    if (this.band) {
+      // Too close to the top of the song to go back that far: wait out the difference in silence
+      this.band.start(Math.max(BAND_SEEK_SEC, run - at), Math.max(0, at - run) * speed);
+    } else {
+      this.timingEngine.rewindPausedTo(at - run);
+    }
+    this.timingEngine.resume();
+    this.lastMetronomeBeat = Math.floor(this.timingEngine.getCurrentBeat());
+    this.setState('playing');
+    this.continuePlaying();
+  }
+
+  private continuePlaying(): void {
     this.heldNotes.clear();
     this.inputHandler.start((event: KeyEvent) => {
       if (event.type === 'down') {

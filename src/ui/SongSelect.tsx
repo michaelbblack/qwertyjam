@@ -1,699 +1,584 @@
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react';
 import { SONG_LIBRARY } from '../data/songs';
-import { useGameStore } from '../game/store';
-import { getRecord, getBestGradeForSong } from '../game/records';
 import type { Song } from '../data/songs/types';
-import type { LetterGrade } from '../engine/ScoreEngine';
-
-const DIFFICULTY_STARS = ['', '★', '★★', '★★★', '★★★★', '★★★★★'];
-
-const GENRE_COLORS: Record<string, string> = {
-  'Rock': '#ef4444',
-  'Classical': '#c084fc',
-  'Hip-Hop': '#fbbf24',
-  'Alternative': '#34d399',
-  'Folk': '#38bdf8',
-  'Ragtime': '#f472b6',
-  'Imported': '#f59e0b',
-};
+import { getBestGradeForSong, getRecord } from '../game/records';
+import { useGameStore, type ImportedEntry } from '../game/store';
+import { KEY_PRIORITY, useKeyScope } from './input/keyScope';
+import { Fader } from './parts/Fader';
+import { focusWhenLive, type KeyPart } from './parts/keyPart';
+import { partLabels } from './parts/partNames';
+import { Switch } from './parts/Switch';
+import {
+  IMPORT_ROW,
+  clockTime,
+  isLayerLocked,
+  plural,
+  rowsFor,
+  selectionKey,
+  splitImportError,
+  tabKey,
+  timedNotes,
+  type SongRow,
+} from './select/chart';
+import { HandsMap } from './select/HandsMap';
+import { CRATES, LoadingDock, type DockState } from './select/LoadingDock';
+import { Preview } from './select/preview';
+import { SetList } from './select/SetList';
+import { ShortcutBar, type Shortcut } from './select/ShortcutBar';
+import { SongTitle } from './select/SongTitle';
+import { StagePlot } from './select/StagePlot';
+import { planStage } from './select/stagePlan';
+import { shake } from './select/useFocusFollows';
+import { useTabDrop } from './select/useTabDrop';
+import { Wristbands } from './select/Wristbands';
+import { cues } from './sound/cues';
+import { useDirector } from './transition/Director';
+import './select/select.css';
 
 const TAB_EXTENSIONS = '.gp3,.gp4,.gp5,.gpx,.gp';
+const PAGE = 8;
+const SPEED = { min: 0.25, max: 2, step: 0.05 };
+const CRATE_MS = 230;
+const HURRY_MS = 60; // the file is already read: do not keep anyone waiting for the crates
+const SWITCH_DELAY_MS = 30; // lets the spotlight move before the new part's chart is written
+const PRESS_MS = 180;
 
-// Imported songs change id when you pick a different part, so select them by their file instead
-function selectionKey(song: Song): string {
-  return song.band ? `tab:${song.band.tabId}` : song.id;
-}
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-function formatDuration(sec: number): string {
-  const m = Math.floor(sec / 60);
-  return `${m}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
-}
+// Where the cursor was when the screen was last left, and what had been played by then
+let remembered: { cursor: string; layer: number; played: Song | null } | null = null;
 
-const GRADE_COLORS: Record<LetterGrade, string> = {
-  S: '#fbbf24',
-  A: '#34d399',
-  B: '#60a5fa',
-  C: '#c084fc',
-  D: '#f97316',
-  F: '#ef4444',
-};
-
-// A layer is locked if it declares a threshold and the previous layer's best accuracy is below it
-function isLayerLocked(song: Song, layerIndex: number): boolean {
-  if (layerIndex === 0) return false;
-  const threshold = song.layers[layerIndex].unlockThreshold;
-  if (threshold === undefined) return false;
-  const prevRecord = getRecord(song.id, layerIndex - 1);
-  return (prevRecord?.accuracy ?? 0) < threshold;
-}
-
-export function SongSelect() {
-  const [genreFilter, setGenreFilter] = useState<string>('All');
+function startingPoint(): { cursor: string; layer: number } {
+  const { selectedSong, selectedLayer } = useGameStore.getState();
+  if (remembered && remembered.played === selectedSong) return remembered;
   // Come back to whatever was last played rather than the top of the list
-  const lastSong = useGameStore(s => s.selectedSong);
-  const lastLayer = useGameStore(s => s.selectedLayer);
-  const [selectedId, setSelectedId] = useState<string>(() => lastSong ? selectionKey(lastSong) : SONG_LIBRARY[0].id);
-  const [selectedLayer, setSelectedLayer] = useState(() => lastSong ? lastLayer : 0);
-  const [dragging, setDragging] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const imported = useGameStore(s => s.imported);
-  const importing = useGameStore(s => s.importing);
-  const importError = useGameStore(s => s.importError);
-  const importTabFiles = useGameStore(s => s.importTabFiles);
-  const setImportedTrack = useGameStore(s => s.setImportedTrack);
-  const loadingSong = useGameStore(s => s.loadingSong);
-  const selectSong = useGameStore(s => s.selectSong);
-  const startGame = useGameStore(s => s.startGame);
-  const speed = useGameStore(s => s.speed);
-  const setSpeed = useGameStore(s => s.setSpeed);
-  const setScreen = useGameStore(s => s.setScreen);
-  const metronome = useGameStore(s => s.metronome);
-  const toggleMetronome = useGameStore(s => s.toggleMetronome);
-  const setSettingsOpen = useGameStore(s => s.setSettingsOpen);
-  const settingsOpen = useGameStore(s => s.settingsOpen);
+  if (selectedSong) return { cursor: selectionKey(selectedSong), layer: selectedLayer };
+  return { cursor: SONG_LIBRARY[0].id, layer: 0 };
+}
 
-  // Imported tabs sit at the top of the list, above the built-in songs
-  const allSongs = useMemo(() => [...imported.map(e => e.song), ...SONG_LIBRARY], [imported]);
+export function SongSelect(): JSX.Element {
+  const imported = useGameStore((s) => s.imported);
+  const importError = useGameStore((s) => s.importError);
+  const loadingSong = useGameStore((s) => s.loadingSong);
+  const speed = useGameStore((s) => s.speed);
+  const metronome = useGameStore((s) => s.metronome);
+  const { selectSong, setSpeed, setScreen, setSettingsOpen, setImportedTrack, toggleMetronome } = useGameStore.getState();
+  const { covered, launch } = useDirector();
 
-  const genres = useMemo(
-    () => ['All', ...Array.from(new Set(allSongs.map(s => s.genre)))],
-    [allSongs],
+  const [cursor, setCursor] = useState(() => startingPoint().cursor); // a song's selection key, or the import row
+  const [band, setBand] = useState(() => startingPoint()); // the wristband, and the song it was put on for
+  const [genre, setGenre] = useState('All');
+  const [query, setQuery] = useState('');
+  const [wantedPart, setWantedPart] = useState<{ tabId: string; track: number } | null>(null);
+  const [loading, setLoading] = useState<{ what: string; crate: number } | null>(null);
+  const [fresh, setFresh] = useState<string | null>(null);
+  const [pressed, setPressed] = useState(false);
+  const [preview] = useState(() => new Preview());
+
+  const list = useRef<HTMLUListElement>(null);
+  const genreTabs = useRef<HTMLDivElement>(null);
+  const bands = useRef<HTMLDivElement>(null);
+  const rack = useRef<HTMLDivElement>(null);
+  const fader = useRef<KeyPart>(null);
+  const metronomeSwitch = useRef<KeyPart>(null);
+  const go = useRef<HTMLButtonElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const importing = useRef(false);
+  const wantsPreview = useRef(false); // the next chart to settle gets played
+  const mounted = useRef(true);
+
+  // Imported tabs sit at the top of the set, above the built-in songs
+  const set = useMemo<SongRow[]>(
+    () => [...imported.map((e) => e.song), ...SONG_LIBRARY].map((song, i) => ({ key: selectionKey(song), song, number: i + 1 })),
+    [imported],
+  );
+  const genres = useMemo(() => ['All', ...new Set(set.map((r) => r.song.genre))], [set]);
+  const cleared = useMemo(
+    () => set.filter(({ song }) => getBestGradeForSong(song.id, song.layers.length) !== null).length,
+    [set],
   );
 
-  const filteredSongs = useMemo(
-    () => genreFilter === 'All' ? allSongs : allSongs.filter(s => s.genre === genreFilter),
-    [genreFilter, allSongs],
-  );
+  const rows = rowsFor(set, genre, query);
+  const row = cursor === IMPORT_ROW && !query ? undefined : rows.find((r) => r.key === cursor) ?? rows[0];
+  const nothing = Boolean(query) && rows.length === 0;
+  const song = row?.song ?? null;
+  const selected = row?.key ?? (nothing ? null : IMPORT_ROW);
+  // A different part can have fewer layers than the one that was selected
+  const layer = song && band.cursor === selected ? Math.min(band.layer, song.layers.length - 1) : 0;
 
-  // Keep selection valid when the filter changes
-  useEffect(() => {
-    if (!filteredSongs.some(s => selectionKey(s) === selectedId)) {
-      setSelectedId(filteredSongs[0] ? selectionKey(filteredSongs[0]) : SONG_LIBRARY[0].id);
-      setSelectedLayer(0);
+  const entry: ImportedEntry | undefined = song?.band && imported.find((e) => e.summary.tabId === song.band?.tabId);
+  const tracks = entry?.summary.tracks;
+  const plan = useMemo(() => (tracks ? planStage(tracks) : null), [tracks]);
+  const track = entry && wantedPart?.tabId === entry.summary.tabId ? wantedPart.track : entry?.trackIndex;
+  const switching = entry !== undefined && track !== entry.trackIndex;
+  const labels = useMemo(() => partLabels(tracks?.map((t) => t.name) ?? []), [tracks]);
+  const partName = labels[tracks?.findIndex((t) => t.index === track) ?? -1] ?? song?.partName ?? 'Lead';
+
+  const notes = useMemo(() => (song ? timedNotes(song, layer) : []), [song, layer]);
+  const record = song && getRecord(song.id, layer);
+
+  // --- Moving about ---
+
+  const settle = () => preview.stop();
+
+  // Choosing a song puts focus back on the list, or Enter would still press the last control it was on
+  const focusList = () => list.current?.focus({ preventScroll: true });
+
+  const pick = (key: string, quiet = false) => {
+    if (key === selected) return;
+    settle();
+    wantsPreview.current = key !== IMPORT_ROW && !quiet;
+    setCursor(key);
+    setBand({ cursor: key, layer: 0 });
+    setWantedPart(null);
+    setFresh(null);
+    if (key !== IMPORT_ROW && !importing.current) forgetImportError();
+    if (!quiet) cues.move(rows.findIndex((r) => r.key === key));
+  };
+
+  const step = (by: number, wrap: boolean) => {
+    const keys = rows.map((r) => r.key);
+    if (!query) keys.push(IMPORT_ROW);
+    if (keys.length === 0) return;
+    focusList();
+    const to = keys.indexOf(selected ?? '') + by;
+    pick(keys[wrap ? (to + keys.length) % keys.length : Math.max(0, Math.min(keys.length - 1, to))]);
+  };
+
+  const search = (text: string) => {
+    focusList();
+    cues.tape();
+    setQuery(text);
+    const first = rowsFor(set, genre, text)[0];
+    // Clearing the search stays on the song it found
+    if (text && first) pick(first.key);
+    else settle();
+  };
+
+  const browse = (to: string) => {
+    cues.tick();
+    setGenre(to);
+    setQuery('');
+    const next = rowsFor(set, to, '');
+    if (next.length > 0 && !next.some((r) => r.key === selected)) pick(next[0].key);
+  };
+
+  const goToImportRow = (quiet = false) => {
+    focusList();
+    setQuery('');
+    setGenre('All');
+    pick(IMPORT_ROW, quiet);
+  };
+
+  const pickPart = (index: number) => {
+    if (!entry || index === track) return;
+    settle();
+    wantsPreview.current = true;
+    setWantedPart({ tabId: entry.summary.tabId, track: index });
+    setBand({ cursor: tabKey(entry.summary.tabId), layer: 0 });
+    cues.latch();
+    cues.move(index);
+  };
+
+  const stepPart = (by: number) => {
+    if (!plan || plan.order.length < 2) return;
+    const at = plan.order.indexOf(track ?? -1);
+    pickPart(plan.order[(at + by + plan.order.length) % plan.order.length]);
+  };
+
+  const pickLayer = (index: number) => {
+    if (!song?.layers[index]) return;
+    if (isLayerLocked(song, index)) {
+      cues.deny();
+      shake(bands.current?.children[index]);
+      return;
     }
-  }, [filteredSongs, selectedId]);
+    if (index === layer) return;
+    settle();
+    wantsPreview.current = false;
+    setBand({ cursor: selected ?? '', layer: index });
+    cues.latch();
+  };
 
-  const song = filteredSongs.find(s => selectionKey(s) === selectedId) ?? filteredSongs[0] ?? SONG_LIBRARY[0];
-  const selectedIdx = filteredSongs.findIndex(s => s.id === song.id);
-  const importedEntry = song.band ? imported.find(e => e.summary.tabId === song.band!.tabId) : undefined;
+  const nudgeSpeed = (by: number) => {
+    const next = Number((Math.round((speed + by) / SPEED.step) * SPEED.step).toFixed(2));
+    if (next < SPEED.min || next > SPEED.max) return;
+    cues.tick();
+    setSpeed(next);
+  };
 
-  // A different part can have fewer difficulty layers than the one that was selected
-  const layerIndex = Math.min(selectedLayer, song.layers.length - 1);
+  const flipMetronome = () => {
+    toggleMetronome();
+    cues.stick(!metronome);
+  };
 
-  const handleImport = useCallback(async (files: File[]) => {
-    const added = await importTabFiles(files);
-    if (added.length > 0) {
-      setGenreFilter('All');
-      setSelectedId(selectionKey(added[0].song));
-      // Imported parts list easiest first; start on the fullest version that isn't a blur of notes
-      setSelectedLayer(0);
+  const leaveFor = (where: () => void) => {
+    settle();
+    where();
+  };
+
+  // --- Going on, and loading in ---
+
+  const goOn = () => {
+    if (loadingSong || covered || importing.current) return;
+    setPressed(true);
+    setTimeout(() => setPressed(false), PRESS_MS);
+    if (!song) {
+      fileInput.current?.click();
+      return;
     }
-  }, [importTabFiles]);
+    if (switching) return; // the part's chart is a moment away
+    if (isLayerLocked(song, layer)) {
+      cues.deny();
+      shake(bands.current?.children[layer]);
+      return;
+    }
+    settle();
+    selectSong(song, layer);
+    void launch(go.current?.getBoundingClientRect() ?? null, () => useGameStore.getState().startGame());
+  };
 
-  const record = useMemo(
-    () => getRecord(song.id, layerIndex),
-    [song.id, layerIndex],
-  );
-
-  const clearedCount = useMemo(
-    () => SONG_LIBRARY.filter(s => getBestGradeForSong(s.id, s.layers.length) !== null).length,
-    [],
-  );
-
-  const layerLocked = isLayerLocked(song, layerIndex);
-
-  const handlePlay = useCallback(async () => {
-    if (loadingSong || isLayerLocked(song, layerIndex)) return;
-    selectSong(song, layerIndex);
-    await startGame();
-  }, [song, layerIndex, selectSong, startGame, loadingSong]);
-
-  // Keyboard navigation: arrows + enter
-  useEffect(() => {
-    if (settingsOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        const dir = e.key === 'ArrowDown' ? 1 : -1;
-        const next = Math.max(0, Math.min(filteredSongs.length - 1, selectedIdx + dir));
-        setSelectedId(selectionKey(filteredSongs[next]));
-        setSelectedLayer(0);
-      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-        e.preventDefault();
-        const dir = e.key === 'ArrowRight' ? 1 : -1;
-        setSelectedLayer(l => Math.max(0, Math.min(song.layers.length - 1, l + dir)));
-      } else if (e.key === 'Enter') {
-        e.preventDefault();
-        handlePlay();
-      }
+  const loadIn = async (files: File[]) => {
+    if (importing.current || files.length === 0) return;
+    importing.current = true;
+    goToImportRow(true);
+    const what = files.length === 1 ? files[0].name : `${files.length} tabs`;
+    const crateArrives = (crate: number) => {
+      if (!mounted.current) return;
+      setLoading({ what, crate });
+      cues.latch();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [filteredSongs, selectedIdx, song, settingsOpen, handlePlay]);
+
+    // The parser says nothing until it has finished, so the crates roll in on a timer and wait before the last one
+    crateArrives(0);
+    await wait(CRATE_MS);
+    let added: ImportedEntry[] | null = null;
+    const reading = useGameStore.getState().importTabFiles(files).then((entries) => (added = entries));
+    for (let crate = 1; crate < CRATES - 1; crate++) {
+      if (added !== null && (added as ImportedEntry[]).length === 0) break;
+      crateArrives(crate);
+      await wait(added ? HURRY_MS : CRATE_MS);
+    }
+    const loaded = await reading;
+    if (loaded.length > 0) {
+      crateArrives(CRATES - 1);
+      await wait(CRATE_MS);
+    }
+    importing.current = false;
+    announce(loaded);
+    if (!mounted.current) return;
+    setLoading(null);
+    if (loaded.length === 0) {
+      cues.slam();
+      cues.deny();
+      return;
+    }
+    const key = selectionKey(loaded[0].song);
+    preview.stop();
+    wantsPreview.current = true;
+    setQuery('');
+    setGenre('All');
+    setCursor(key);
+    setBand({ cursor: key, layer: 0 });
+    setWantedPart(null); // a file loaded in again starts on its usual part
+    setFresh(key);
+    cues.tape();
+    setTimeout(() => cues.latch(), 140);
+  };
+
+  // --- Effects ---
+
+  useEffect(() => {
+    if (!wantsPreview.current || !song || switching || covered) return;
+    wantsPreview.current = false;
+    preview.cue(song, notes);
+  }, [song, notes, switching, covered, preview]);
+
+  // Move the spotlight first, then write the chart
+  useEffect(() => {
+    if (!wantedPart) return;
+    const timer = setTimeout(() => setImportedTrack(wantedPart.tabId, wantedPart.track), SWITCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [wantedPart, setImportedTrack]);
+
+  // Focus is lost under a cover, so take it back whenever one lifts: on arrival, and after a launch that failed
+  useEffect(() => {
+    if (!covered && list.current) return focusWhenLive(list.current);
+  }, [covered]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      preview.stop();
+      forgetImportError();
+    };
+  }, [preview]);
+
+  useEffect(() => {
+    remembered = { cursor: selected ?? cursor, layer, played: useGameStore.getState().selectedSong };
+  });
+
+  const hovering = useTabDrop(
+    (files) => void loadIn(files),
+    () => covered || importing.current || useGameStore.getState().settingsOpen,
+  );
+
+  // --- Keys ---
+
+  useKeyScope(KEY_PRIORITY.screen, (e) => {
+    if (e.key === 'Tab') return false;
+    const focus = document.activeElement;
+    const inGenres = genreTabs.current?.contains(focus) ?? false;
+    const inRack = rack.current?.contains(focus) ?? false;
+    const onSpeed = inRack && focus?.getAttribute('role') === 'slider';
+
+    switch (e.key) {
+      case 'ArrowDown': return step(1, true);
+      case 'ArrowUp': return step(-1, true);
+      case 'PageDown': return step(PAGE, false);
+      case 'PageUp': return step(-PAGE, false);
+      case 'Home': return step(-Infinity, false);
+      case 'End': return step(Infinity, false);
+      case 'Backspace':
+        if (query) search(query.slice(0, -1));
+        return;
+      case 'ArrowLeft':
+      case 'ArrowRight': {
+        if (onSpeed) return void fader.current?.key(e);
+        if (e.repeat) return;
+        const by = e.key === 'ArrowRight' ? 1 : -1;
+        return inGenres ? stepGenre(by) : stepPart(by);
+      }
+      case 'Escape':
+        if (e.repeat) return;
+        return query ? search('') : leaveFor(() => setScreen('title'));
+      case 'Enter':
+        if (e.repeat) return;
+        if (inRack && !onSpeed) metronomeSwitch.current?.key(e);
+        else goOn();
+        return;
+    }
+
+    if (query) {
+      if (e.key.length === 1 && !e.repeat) search(query + e.key.toLowerCase());
+      return;
+    }
+    switch (e.key) {
+      case '[': return nudgeSpeed(-SPEED.step);
+      case ']': return nudgeSpeed(SPEED.step);
+    }
+    if (e.repeat) return;
+    switch (e.key) {
+      case ' ':
+        if (focus === go.current) goOn();
+        else if (inRack && !onSpeed) metronomeSwitch.current?.key(e);
+        return;
+      case '1':
+      case '2':
+      case '3': return pickLayer(Number(e.key) - 1);
+      case '-': return flipMetronome();
+      case ',': return stepGenre(-1);
+      case '.': return stepGenre(1);
+      case '\\': return goToImportRow();
+      case '0': return leaveFor(() => setScreen('profile'));
+      case '=': return leaveFor(() => setSettingsOpen(true));
+    }
+    if (/^\p{L}$/u.test(e.key)) search(e.key.toLowerCase());
+  });
+
+  const stepGenre = (by: number) => browse(genres[(genres.indexOf(genre) + by + genres.length) % genres.length]);
+
+  // --- What the case holds ---
+
+  const dock: DockState = loading
+    ? { phase: 'loading', ...loading }
+    : importError
+      ? { phase: 'error', message: importError }
+      : { phase: 'waiting' };
+
+  const shortcuts = shortcutsFor(nothing ? 'nothing' : query ? 'searching' : !song ? 'import' : entry ? 'band' : 'solo', {
+    importTab: () => goToImportRow(),
+    pass: () => leaveFor(() => setScreen('profile')),
+    soundCheck: () => leaveFor(() => setSettingsOpen(true)),
+    back: () => leaveFor(() => setScreen('title')),
+    clear: () => search(''),
+  });
 
   return (
-    <div
-      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-      onDragLeave={(e) => { if (e.currentTarget === e.target) setDragging(false); }}
-      onDrop={(e) => {
-        e.preventDefault();
-        setDragging(false);
-        handleImport(Array.from(e.dataTransfer.files));
-      }}
-      style={{
-        maxWidth: '960px',
-        margin: '0 auto',
-        padding: '32px 20px 48px',
-        fontFamily: '"JetBrains Mono", monospace',
-      }}
-    >
-      {/* Header */}
-      <div style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        marginBottom: '18px',
-      }}>
-        <button
-          onClick={() => setScreen('title')}
-          style={{
-            background: 'none',
-            border: '1px solid rgba(255,255,255,0.2)',
-            color: 'rgba(255,255,255,0.6)',
-            padding: '8px 16px',
-            borderRadius: '8px',
-            cursor: 'pointer',
-            fontFamily: 'inherit',
-            fontSize: '13px',
-          }}
-        >
-          ← Back
-        </button>
-        <div style={{ textAlign: 'center' }}>
-          <h1 style={{ fontSize: '20px', fontWeight: 800, color: '#fff', margin: 0, letterSpacing: '2px' }}>
-            SELECT SONG
-          </h1>
-          <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.35)', marginTop: '4px' }}>
-            {clearedCount}/{SONG_LIBRARY.length} cleared · ↑↓ song · ←→ layer · Enter play
-          </div>
-        </div>
-        <div style={{ display: 'flex', gap: '8px' }}>
-          <button
-            onClick={() => setScreen('profile')}
-            style={{
-              background: 'none',
-              border: '1px solid rgba(255,255,255,0.2)',
-              color: 'rgba(255,255,255,0.6)',
-              padding: '8px 12px',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              fontFamily: 'inherit',
-              fontSize: '13px',
-            }}
-          >
-            👤
-          </button>
-          <button
-            onClick={() => setSettingsOpen(true)}
-            style={{
-              background: 'none',
-              border: '1px solid rgba(255,255,255,0.2)',
-              color: 'rgba(255,255,255,0.6)',
-              padding: '8px 12px',
-              borderRadius: '8px',
-              cursor: 'pointer',
-              fontFamily: 'inherit',
-              fontSize: '13px',
-            }}
-          >
-            ⚙
-          </button>
-        </div>
-      </div>
-
-      {/* Genre filter chips */}
-      <div style={{ display: 'flex', gap: '6px', marginBottom: '16px', flexWrap: 'wrap' }}>
-        {genres.map((g) => {
-          const active = g === genreFilter;
-          const color = g === 'All' ? '#60a5fa' : (GENRE_COLORS[g] ?? '#888');
-          return (
-            <button
-              key={g}
-              onClick={() => setGenreFilter(g)}
-              style={{
-                background: active ? `${color}25` : 'rgba(255,255,255,0.03)',
-                border: `1px solid ${active ? color : 'rgba(255,255,255,0.1)'}`,
-                borderRadius: '20px',
-                padding: '5px 14px',
-                color: active ? color : 'rgba(255,255,255,0.5)',
-                fontSize: '11px',
-                fontWeight: 700,
-                fontFamily: 'inherit',
-                cursor: 'pointer',
-              }}
-            >
-              {g}
-            </button>
-          );
-        })}
-      </div>
-
-      <div style={{ display: 'flex', gap: '24px' }}>
-        {/* Song list */}
-        <div style={{ flex: '1', display: 'flex', flexDirection: 'column', gap: '6px', minWidth: 0 }}>
-          {/* Import a tab */}
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={TAB_EXTENSIONS}
-            multiple
-            data-testid="tab-file-input"
-            style={{ display: 'none' }}
-            onChange={(e) => {
-              handleImport(Array.from(e.target.files ?? []));
-              e.target.value = '';
-            }}
-          />
-          <button
-            onClick={() => fileInputRef.current?.click()}
-            disabled={importing}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '14px',
-              background: dragging ? 'rgba(245,158,11,0.15)' : 'rgba(245,158,11,0.05)',
-              border: `1px dashed ${dragging ? '#f59e0b' : 'rgba(245,158,11,0.45)'}`,
-              borderRadius: '10px',
-              padding: '14px 16px',
-              cursor: importing ? 'wait' : 'pointer',
-              fontFamily: 'inherit',
-              textAlign: 'left',
-              width: '100%',
-            }}
-          >
-            <div style={{
-              width: '36px',
-              height: '36px',
-              borderRadius: '8px',
-              background: 'rgba(245,158,11,0.15)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '18px',
-              fontWeight: 800,
-              color: '#f59e0b',
-              flexShrink: 0,
-            }}>
-              +
-            </div>
-            <div>
-              <div style={{ fontSize: '14px', fontWeight: 700, color: '#f59e0b' }}>
-                {importing ? 'Reading tab…' : dragging ? 'Drop to import' : 'Import a Guitar Pro tab'}
+    <>
+      <section
+        className="screen ss"
+        // Clicks leave the keyboard where it was, so Enter always goes on
+        onMouseDown={(e) => e.preventDefault()}
+      >
+        <h1 className="sr">Song select</h1>
+        <SetList
+          rows={rows}
+          withImport={!query}
+          selected={selected}
+          fresh={fresh}
+          genres={genres}
+          genre={genre}
+          query={query}
+          cleared={cleared}
+          total={set.length}
+          onPick={(key) => (key === selected ? goOn() : pick(key))}
+          onGenre={browse}
+          onScroll={(direction) => step(direction, false)}
+          listRef={list}
+          genresRef={genreTabs}
+        />
+        <div className="ss-case">
+          <div className="ss-lid">
+            <SongTitle>{song?.title ?? (nothing ? 'Not in the set' : 'Import a tab')}</SongTitle>
+            {song && (
+              <p>
+                {song.artist}, <b>{song.bpm} BPM</b>
+                {song.keyName && <>, <b>{song.keyName}</b></>}
+                {entry && <>, <b>{clockTime(entry.summary.durationSec)}</b></>}
+              </p>
+            )}
+            {!song && nothing && <p>Nothing here is called <b>{query}</b>. If you have the tab, load it in.</p>}
+            {!song && !nothing && <p>Bring your own song. You take one part, the band plays the rest.</p>}
+            {song && (
+              <div className="ss-best">
+                {record ? <><b>{record.grade} {Math.round(record.accuracy)}%</b>personal best</> : 'Not played yet'}
               </div>
-              <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
-                Click or drop a .gp3 / .gp4 / .gp5 / .gpx / .gp file — pick a part and the band plays the rest
-              </div>
-            </div>
-          </button>
-          {importError && (
-            <div style={{
-              fontSize: '11px',
-              color: '#ef4444',
-              border: '1px solid rgba(239,68,68,0.35)',
-              background: 'rgba(239,68,68,0.08)',
-              borderRadius: '8px',
-              padding: '8px 12px',
-            }}>
-              {importError}
-            </div>
-          )}
-
-          {filteredSongs.map((s) => (
-            <SongCard
-              key={selectionKey(s)}
-              song={s}
-              selected={s.id === song.id}
-              onClick={() => { setSelectedId(selectionKey(s)); setSelectedLayer(0); }}
-            />
-          ))}
-        </div>
-
-        {/* Song details panel */}
-        <div style={{
-          width: '340px',
-          flexShrink: 0,
-          background: 'rgba(255,255,255,0.03)',
-          borderRadius: '12px',
-          border: '1px solid rgba(255,255,255,0.08)',
-          padding: '24px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '18px',
-          alignSelf: 'flex-start',
-          position: 'sticky',
-          top: '20px',
-        }}>
-          <div>
-            <h2 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#fff' }}>
-              {song.title}
-            </h2>
-            <p style={{ margin: '4px 0 0', fontSize: '13px', color: 'rgba(255,255,255,0.5)' }}>
-              {song.artist}
-            </p>
-          </div>
-
-          <div style={{ display: 'flex', gap: '16px', fontSize: '12px', flexWrap: 'wrap' }}>
-            <div>
-              <span style={{ color: 'rgba(255,255,255,0.4)' }}>BPM </span>
-              <span style={{ color: '#fff', fontWeight: 700 }}>{song.bpm}</span>
-            </div>
-            <div>
-              <span style={{ color: 'rgba(255,255,255,0.4)' }}>Difficulty </span>
-              <span style={{ color: '#fbbf24' }}>{DIFFICULTY_STARS[song.difficulty]}</span>
-            </div>
-            {importedEntry && (
-              <>
-                <div>
-                  <span style={{ color: 'rgba(255,255,255,0.4)' }}>Key </span>
-                  <span style={{ color: '#fff', fontWeight: 700 }}>{importedEntry.summary.keyName}</span>
-                </div>
-                <div>
-                  <span style={{ color: 'rgba(255,255,255,0.4)' }}>Length </span>
-                  <span style={{ color: '#fff', fontWeight: 700 }}>{formatDuration(importedEntry.summary.durationSec)}</span>
-                </div>
-              </>
             )}
           </div>
 
-          {/* Part selection for imported tabs: you take one, the band plays the others */}
-          {importedEntry && (
-            <div>
-              <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase', letterSpacing: '2px', marginBottom: '8px' }}>
-                Your part
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '230px', overflowY: 'auto' }}>
-                {importedEntry.summary.tracks.map((track) => {
-                  const playable = !track.isDrums && track.noteCount > 0;
-                  const active = track.index === importedEntry.trackIndex;
-                  return (
-                    <button
-                      key={track.index}
-                      disabled={!playable}
-                      onClick={() => { setImportedTrack(importedEntry.summary.tabId, track.index); setSelectedLayer(0); }}
-                      style={{
-                        background: active ? 'rgba(245,158,11,0.15)' : 'rgba(255,255,255,0.03)',
-                        border: `1px solid ${active ? '#f59e0b' : 'rgba(255,255,255,0.08)'}`,
-                        borderRadius: '8px',
-                        padding: '8px 12px',
-                        cursor: playable ? 'pointer' : 'default',
-                        textAlign: 'left',
-                        fontFamily: 'inherit',
-                        opacity: playable ? 1 : 0.45,
-                        flexShrink: 0,
-                      }}
-                    >
-                      <div style={{ fontSize: '12px', color: '#fff', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                        {track.name}
-                        {track.looksVocal && (
-                          <span style={{ fontSize: '9px', color: '#f59e0b', marginLeft: '6px', fontWeight: 800 }}>MELODY</span>
-                        )}
-                      </div>
-                      <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
-                        {!playable
-                          ? (track.isDrums ? 'Drums — plays in the band' : 'No notes')
-                          : `${track.noteCount} notes · up to ${Math.round(track.peakNps * 12)} WPM` +
-                            (track.chordPct >= 30 ? ' · chords → top note' : '') +
-                            (track.shiftPct >= 8 ? ` · ${Math.round(track.shiftPct)}% Shift` : '')}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Personal best */}
-          {record && (
-            <div style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '12px',
-              background: 'rgba(255,255,255,0.03)',
-              border: '1px solid rgba(255,255,255,0.08)',
-              borderRadius: '8px',
-              padding: '10px 14px',
-            }}>
-              <div style={{
-                fontSize: '22px',
-                fontWeight: 800,
-                color: GRADE_COLORS[record.grade],
-                lineHeight: 1,
-              }}>
-                {record.grade}
-              </div>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: '12px', color: '#fff', fontWeight: 700 }}>
-                  {record.score.toLocaleString()} pts
-                </div>
-                <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
-                  {record.accuracy.toFixed(1)}% · {record.maxCombo} combo · {record.plays} {record.plays === 1 ? 'play' : 'plays'}
-                </div>
-              </div>
-              {record.fullCombo && (
-                <span style={{
-                  fontSize: '9px',
-                  fontWeight: 800,
-                  color: '#f59e0b',
-                  border: '1px solid #f59e0b60',
-                  borderRadius: '4px',
-                  padding: '2px 6px',
-                  letterSpacing: '1px',
-                }}>
-                  FC
-                </span>
-              )}
-            </div>
-          )}
-
-          {/* Layer selection */}
-          <div>
-            <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase', letterSpacing: '2px', marginBottom: '8px' }}>
-              Layer
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              {song.layers.map((layer, i) => {
-                const locked = isLayerLocked(song, i);
-                const layerRecord = getRecord(song.id, i);
-                return (
-                  <button
-                    key={i}
-                    onClick={() => setSelectedLayer(i)}
-                    style={{
-                      background: i === layerIndex ? 'rgba(96,165,250,0.15)' : 'rgba(255,255,255,0.03)',
-                      border: `1px solid ${i === layerIndex ? '#60a5fa' : 'rgba(255,255,255,0.08)'}`,
-                      borderRadius: '8px',
-                      padding: '10px 14px',
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                      fontFamily: 'inherit',
-                      opacity: locked ? 0.6 : 1,
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ fontSize: '13px', color: '#fff', fontWeight: 600 }}>
-                        {locked ? '🔒 ' : ''}{layer.name}
-                      </div>
-                      {layerRecord && (
-                        <span style={{ fontSize: '13px', fontWeight: 800, color: GRADE_COLORS[layerRecord.grade] }}>
-                          {layerRecord.grade}
-                        </span>
-                      )}
-                    </div>
-                    {locked ? (
-                      <div style={{ fontSize: '10px', color: '#fbbf24', marginTop: '2px' }}>
-                        Requires {layer.unlockThreshold}% accuracy on {song.layers[i - 1].name}
-                      </div>
-                    ) : layer.description ? (
-                      <div style={{ fontSize: '11px', color: 'rgba(255,255,255,0.4)', marginTop: '2px' }}>
-                        {layer.description}
-                      </div>
-                    ) : null}
-                    <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.3)', marginTop: '4px' }}>
-                      {layer.notes.length} notes
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Speed control */}
-          <div>
-            <div style={{ fontSize: '10px', color: 'rgba(255,255,255,0.4)', textTransform: 'uppercase', letterSpacing: '2px', marginBottom: '8px' }}>
-              Speed: {speed.toFixed(2)}x
-            </div>
-            <input
-              type="range"
-              min="0.25"
-              max="2"
-              step="0.05"
-              value={speed}
-              onChange={(e) => setSpeed(parseFloat(e.target.value))}
-              style={{
-                width: '100%',
-                accentColor: '#60a5fa',
-              }}
+          {!song && <LoadingDock state={dock} />}
+          {song && entry && plan && (
+            <StagePlot
+              tracks={entry.summary.tracks}
+              labels={labels}
+              plan={plan}
+              selected={track ?? entry.trackIndex}
+              switching={switching}
+              notes={notes}
+              durationSec={entry.summary.durationSec}
+              preview={preview}
+              onSelect={pickPart}
+              onLocked={() => cues.deny()}
             />
-            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: 'rgba(255,255,255,0.3)' }}>
-              <span>0.25x</span>
-              <span>1.0x</span>
-              <span>2.0x</span>
-            </div>
+          )}
+          {song && !entry && <HandsMap notes={notes} preview={preview} />}
+
+          <div className="ss-controls">
+            {song ? (
+              <>
+                <Wristbands song={song} selected={layer} onPick={pickLayer} groupRef={bands} />
+                <div ref={rack}>
+                  <b className="lbl">Speed</b>
+                  <Fader
+                    ref={fader}
+                    label="Speed"
+                    value={speed}
+                    {...SPEED}
+                    onChange={setSpeed}
+                    format={(v) => `${v.toFixed(2)}×`}
+                  />
+                  <Switch ref={metronomeSwitch} label="Metronome" on={metronome} onChange={flipMetronome} silent />
+                </div>
+              </>
+            ) : (
+              <ol className="ss-steps">
+                <li><b>Drop a tab</b>Guitar Pro 3 to 8, from anywhere on your computer</li>
+                <li><b>Choose where you stand</b>Every track is a player on the stage plot</li>
+                <li><b>The band plays the rest</b>It lands at the top of tonight's set</li>
+              </ol>
+            )}
+            <button
+              ref={go}
+              type="button"
+              className={`ss-go${pressed || loadingSong ? ' press' : ''}`}
+              aria-busy={loadingSong || loading !== null}
+              onClick={goOn}
+            >
+              <b>{song ? 'Go on' : nothing ? 'Load in' : 'Browse'}</b>
+              <span>{song ? `${plural(song.layers[layer].notes.length, 'note')} as ${partName}` : 'or drop the file anywhere'}</span>
+            </button>
           </div>
-
-          {/* Metronome toggle */}
-          <button
-            onClick={toggleMetronome}
-            style={{
-              background: metronome ? 'rgba(96,165,250,0.15)' : 'rgba(255,255,255,0.03)',
-              border: `1px solid ${metronome ? '#60a5fa' : 'rgba(255,255,255,0.08)'}`,
-              borderRadius: '8px',
-              padding: '10px 14px',
-              cursor: 'pointer',
-              textAlign: 'left',
-              fontFamily: 'inherit',
-              width: '100%',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-            }}
-          >
-            <span style={{ fontSize: '13px', color: '#fff', fontWeight: 600 }}>
-              Metronome
-            </span>
-            <span style={{
-              fontSize: '11px',
-              color: metronome ? '#60a5fa' : 'rgba(255,255,255,0.3)',
-              fontWeight: 700,
-            }}>
-              {metronome ? 'ON' : 'OFF'}
-            </span>
-          </button>
-
-          {/* Play button */}
-          <button
-            onClick={handlePlay}
-            disabled={layerLocked || loadingSong}
-            style={{
-              background: layerLocked || loadingSong
-                ? 'rgba(255,255,255,0.08)'
-                : 'linear-gradient(135deg, #60a5fa, #c084fc)',
-              border: 'none',
-              borderRadius: '12px',
-              padding: '16px',
-              color: layerLocked || loadingSong ? 'rgba(255,255,255,0.35)' : '#fff',
-              fontSize: '16px',
-              fontWeight: 800,
-              fontFamily: 'inherit',
-              cursor: layerLocked ? 'not-allowed' : loadingSong ? 'wait' : 'pointer',
-              letterSpacing: '2px',
-              textTransform: 'uppercase',
-              transition: 'transform 0.1s',
-            }}
-            onMouseDown={(e) => { if (!layerLocked) e.currentTarget.style.transform = 'scale(0.97)'; }}
-            onMouseUp={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-            onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1)')}
-          >
-            {layerLocked ? '🔒 LOCKED' : loadingSong ? (song.band ? 'LOADING BAND…' : 'LOADING…') : 'PLAY'}
-          </button>
         </div>
-      </div>
-    </div>
+        <ShortcutBar items={shortcuts} />
+        <input
+          ref={fileInput}
+          type="file"
+          accept={TAB_EXTENSIONS}
+          multiple
+          hidden
+          data-testid="tab-file-input"
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = '';
+            void loadIn(files);
+          }}
+        />
+      </section>
+      {hovering && (
+        <div className="ss-drop">
+          <b>Drop it on the dock</b>
+          <span>.gp3 .gp4 .gp5 .gpx .gp</span>
+        </div>
+      )}
+    </>
   );
 }
 
-function SongCard({ song, selected, onClick }: { song: Song; selected: boolean; onClick: () => void }) {
-  const genreColor = GENRE_COLORS[song.genre] || '#888';
-  const bestGrade = getBestGradeForSong(song.id, song.layers.length);
+function forgetImportError(): void {
+  if (useGameStore.getState().importError) useGameStore.setState({ importError: null });
+}
 
-  return (
-    <button
-      onClick={onClick}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: '14px',
-        background: selected ? 'rgba(96,165,250,0.1)' : 'rgba(255,255,255,0.02)',
-        border: `1px solid ${selected ? '#60a5fa40' : 'rgba(255,255,255,0.06)'}`,
-        borderRadius: '10px',
-        padding: '14px 16px',
-        cursor: 'pointer',
-        fontFamily: 'inherit',
-        textAlign: 'left',
-        width: '100%',
-        transition: 'all 0.15s',
-      }}
-    >
-      {/* Difficulty badge */}
-      <div style={{
-        width: '36px',
-        height: '36px',
-        borderRadius: '8px',
-        background: `${genreColor}20`,
-        border: `1px solid ${genreColor}40`,
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        fontSize: '14px',
-        fontWeight: 800,
-        color: genreColor,
-        flexShrink: 0,
-      }}>
-        {song.difficulty}
-      </div>
+// A card for what came in, and one for what did not when only part of a batch could be read
+function announce(loaded: ImportedEntry[]): void {
+  if (loaded.length === 0) return;
+  const { importError, pushToast } = useGameStore.getState();
+  const [{ summary }] = loaded;
+  pushToast({
+    icon: '✓',
+    title: 'On the truck',
+    desc:
+      loaded.length === 1
+        ? `${summary.title}, ${plural(summary.tracks.length, 'part')}. It tops tonight's set.`
+        : `${loaded.length} tabs. They top tonight's set.`,
+  });
+  if (!importError) return;
+  const { what, hint } = splitImportError(importError);
+  pushToast({ icon: '⚠️', title: 'Left on the dock', desc: `${what} ${hint}` });
+  forgetImportError();
+}
 
-      <div style={{ flex: 1, minWidth: 0 }}>
-        <div style={{
-          fontSize: '14px',
-          fontWeight: 700,
-          color: '#fff',
-          whiteSpace: 'nowrap',
-          overflow: 'hidden',
-          textOverflow: 'ellipsis',
-        }}>
-          {song.title}
-        </div>
-        <div style={{
-          fontSize: '11px',
-          color: 'rgba(255,255,255,0.4)',
-          marginTop: '2px',
-        }}>
-          {song.artist}
-        </div>
-      </div>
+type Situation = 'band' | 'solo' | 'import' | 'searching' | 'nothing';
+type Actions = Record<'importTab' | 'pass' | 'soundCheck' | 'back' | 'clear', () => void>;
 
-      <div style={{
-        fontSize: '10px',
-        color: genreColor,
-        padding: '3px 8px',
-        borderRadius: '4px',
-        background: `${genreColor}15`,
-        flexShrink: 0,
-      }}>
-        {song.genre}
-      </div>
-
-      {/* Earned grade badge */}
-      <div style={{
-        width: '24px',
-        textAlign: 'center',
-        fontSize: '16px',
-        fontWeight: 800,
-        color: bestGrade ? GRADE_COLORS[bestGrade] : 'rgba(255,255,255,0.12)',
-        flexShrink: 0,
-      }}>
-        {bestGrade ?? '–'}
-      </div>
-    </button>
-  );
+function shortcutsFor(situation: Situation, act: Actions): Shortcut[] {
+  const song = { keys: '↑ ↓', label: 'song' };
+  const genre = { keys: ', .', label: 'genre' };
+  const soundCheck = { keys: '=', label: 'sound check', onClick: act.soundCheck };
+  const back = { keys: 'Esc', label: 'back', onClick: act.back };
+  if (situation === 'searching' || situation === 'nothing') {
+    return [
+      song,
+      { keys: 'Backspace', label: 'edit' },
+      { keys: 'Esc', label: 'clear search', onClick: act.clear },
+      { keys: 'Enter', label: situation === 'nothing' ? 'load a tab in' : 'go on' },
+      { label: 'Everything you type goes in the search, digits and dashes too' },
+    ];
+  }
+  if (situation === 'import') return [song, { keys: 'Enter', label: 'browse' }, genre, soundCheck, back];
+  return [
+    song,
+    ...(situation === 'band' ? [{ keys: '← →', label: 'part' }] : []),
+    { keys: '1 2 3', label: 'wristband' },
+    { keys: '[ ]', label: 'speed' },
+    { keys: '-', label: 'click' },
+    genre,
+    { keys: 'A–Z', label: 'find' },
+    { keys: '\\', label: 'import', onClick: act.importTab },
+    { keys: '0', label: 'pass', onClick: act.pass },
+    soundCheck,
+    { keys: 'Enter', label: 'go on' },
+    back,
+  ];
 }

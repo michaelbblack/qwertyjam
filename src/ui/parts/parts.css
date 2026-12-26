@@ -1,0 +1,110 @@
+/* Shared parts. Screens add their own layout in their own stylesheet. */
+
+kbd {
+  display: inline-block; margin-right: .15rem; padding: .22rem .4rem; border-bottom: 2px solid #000;
+  background: #33291f; color: var(--text); font: 600 .8rem/1 var(--f-body);
+}
+kbd svg { display: inline-block; width: .8rem; height: .8rem; vertical-align: -.1rem; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.legend { display: flex; gap: 1.6rem; color: var(--dim); font-size: .95rem; font-weight: 600; white-space: nowrap; }
+.lbl { display: block; color: var(--dim); font-size: .86rem; font-weight: 600; }
+
+/* A strip of gaffer tape holding paper down: <i className="tp" /> */
+.tp {
+  position: absolute; z-index: 3; width: 6.2rem; height: 1.55rem; background: #1b1714;
+  clip-path: polygon(0 8%, 3% 0, 97% 4%, 100% 18%, 98% 50%, 100% 92%, 96% 100%, 2% 96%, 0 60%, 2% 36%);
+}
+
+/* TapeMenu */
+.tapes { display: flex; flex-direction: column; align-items: flex-start; gap: .55rem; }
+.tapes.row { flex-direction: row; }
+.tape {
+  position: relative; padding: .6rem 2.6rem .55rem 1.2rem; background: var(--paper); color: var(--pen);
+  font: 400 1.7rem/1 var(--f-hand); text-align: left; white-space: nowrap; transform: rotate(var(--r, -.6deg));
+  clip-path: polygon(0 6%, 1.2% 0, 98.5% 3%, 100% 20%, 98.8% 46%, 100% 74%, 98% 100%, .8% 96%, 0 70%, 1% 40%);
+  transition: transform var(--t-move) var(--snap), background var(--t-fast), padding var(--t-move) var(--snap);
+}
+.tape small { margin-left: .8rem; color: var(--pencil); font: 600 1rem/1 var(--f-body); }
+.tape.primary { font-size: 2.5rem; }
+.tape.sel { padding-right: 3.4rem; background: var(--select); transform: translateX(1.1rem) rotate(0) scale(1.06); }
+.tape.sel small { color: #3c2606; }
+.tapes.row .tape.sel { transform: translateY(-.4rem) scale(1.05); }
+.tape:active, .tape.press { transform: translateX(1.1rem) scale(.98); transition-duration: var(--t-press); }
+.tapes.row .tape:active, .tapes.row .tape.press { transform: translateY(.1rem) scale(.98); }
+.tape:focus-visible { outline: none; } /* the focused tape is the amber one */
+
+/* Locked or empty things shake when chosen. Remove and re-add the class to play it again. */
+.shake { animation: shake .3s; }
+@keyframes shake { 25% { transform: translateX(-.5rem); } 50% { transform: translateX(.4rem); } 75% { transform: translateX(-.2rem); } }
+
+/* Fader, lying down */
+.fader { position: relative; height: 2.6rem; margin: .2rem 0 .5rem; cursor: pointer; touch-action: none; }
+.fader .track {
+  position: absolute; inset: 0;
+  background: linear-gradient(#0a0807, #0a0807) 0 50% / 100% .4rem no-repeat,
+    repeating-linear-gradient(90deg, var(--alu-lo) 0 2px, transparent 2px 14.1%);
+}
+.fader i {
+  position: absolute; top: .25rem; width: 1.3rem; height: 2.1rem; margin-left: -.65rem;
+  background: linear-gradient(#e9dcc2 0 44%, var(--stamp) 44% 56%, #c9b899 56%); box-shadow: 0 3px 0 #000;
+  transition: left .16s var(--snap);
+}
+.fader > b { position: absolute; top: -1.45rem; right: 0; color: var(--select); font-size: 1.05rem; font-weight: 800; }
+
+/* Fader, standing up: a channel strip */
+.strip {
+  position: relative; display: flex; flex-direction: column; align-items: center; min-height: 0;
+  padding: .9rem .5rem .8rem; border-top: .3rem solid #3d3127; background: var(--case-2); cursor: pointer; touch-action: none;
+}
+.strip .led { width: 2.4rem; height: .6rem; background: #0a0807; }
+.strip .vf {
+  position: relative; flex: 1; width: 4.6rem; margin: 1.6rem 0;
+  background: linear-gradient(#0a0807, #0a0807) 50% 0 / .45rem 100% no-repeat,
+    repeating-linear-gradient(0deg, var(--alu-lo) 0 2px, transparent 2px 10%);
+}
+.strip .vf i {
+  position: absolute; right: .45rem; left: .45rem; height: 2.7rem; margin-bottom: -1.35rem;
+  background: linear-gradient(var(--text) 0 8%, #d9c9a8 8% 44%, var(--stamp) 44% 56%, #b8a683 56% 92%, var(--alu-lo) 92%);
+  box-shadow: 0 .4rem 0 #0a0807; transition: bottom .16s var(--snap);
+}
+.strip output { color: var(--select); font: 900 1.7rem/1 var(--f-num); white-space: nowrap; }
+.strip > b, .lsw > b {
+  display: grid; place-content: center; width: 100%; padding: .35rem .3rem .3rem; background: var(--paper); color: var(--pen);
+  font: 400 1.05rem/1.05 var(--f-hand); text-align: center; transform: rotate(-1deg);
+}
+.strip > b { min-height: 2.7rem; margin-top: .6rem; }
+.strip.sel, .strip:focus-visible { border-top-color: var(--select); background: #40332a; }
+.strip.sel .led, .strip:focus-visible .led { background: var(--select); }
+.strip.sel .vf i, .strip:focus-visible .vf i { outline: 3px solid var(--select); }
+.fader.drag i, .strip.drag i { transition: none; }
+
+/* Slide switch */
+.sw { display: flex; align-items: center; gap: .6rem; font-weight: 600; }
+.sw i { position: relative; width: 2.6rem; height: 1.35rem; background: #0a0807; }
+.sw i::after {
+  content: ""; position: absolute; top: .15rem; left: .15rem; width: 1.05rem; height: 1.05rem;
+  background: var(--alu-lo); transition: .16s var(--snap);
+}
+.sw.on i::after { left: 1.4rem; background: var(--select); }
+
+/* Latching button on the desk */
+.lsw {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .5rem; padding: .7rem;
+  border-top: .3rem solid #3d3127; background: var(--case-2);
+}
+.lsw i { position: relative; display: block; width: 5rem; height: 4.7rem; background: #0a0807; }
+.lsw i::after {
+  content: ""; position: absolute; inset: .4rem; background: linear-gradient(#5d4d3e, var(--case-3) 70%, var(--case));
+  box-shadow: 0 .5rem 0 #000; transform: translateY(-.25rem); transition: transform .1s;
+}
+.lsw.on i::after { background: linear-gradient(#ffcf7d, var(--select)); box-shadow: 0 .1rem 0 #000; transform: translateY(.15rem); }
+.lsw output { font: 900 1.4rem/1 var(--f-num); }
+.lsw.on output { color: var(--select); }
+.lsw.sel, .lsw:focus-visible { border-top-color: var(--select); background: #40332a; }
+
+/* Laminate chip: <span className="mini"><small>Level</small><b>6</b></span> */
+.mini { position: relative; flex: none; width: 3.6rem; height: 4.1rem; padding-top: .75rem; background: var(--row-bottom); color: var(--pen); text-align: center; }
+.mini::before { content: ""; position: absolute; top: .25rem; left: 1.1rem; width: 1.4rem; height: .3rem; border-radius: 1rem; background: var(--paper); }
+.mini small { display: block; font: 600 .8rem/1 var(--f-body); }
+.mini b { display: block; font: 900 2.5rem/.95 var(--f-num); }
+.mini.punch { animation: punch .5s var(--snap); }
+@keyframes punch { 0% { transform: scale(2.3) rotate(-14deg); } 35% { transform: scale(.88) rotate(3deg); } }

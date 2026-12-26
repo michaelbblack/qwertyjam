@@ -178,6 +178,29 @@ export class TimingEngine {
     };
   }
 
+  // Look without touching: the nearest note of this pitch within 500 ms, played or not.
+  // On a tie the note already judged wins, so playing along with a ghost can never spend a live note.
+  peekNearest(inputNote: string, inputTime: number): { index: number; deltaMs: number; judged: boolean } | null {
+    let best: { index: number; deltaMs: number; judged: boolean } | null = null;
+    for (const n of this.noteSchedule) {
+      if (n.note !== inputNote) continue;
+      const deltaMs = (inputTime - n.time) * 1000;
+      const distance = Math.abs(deltaMs);
+      if (distance > 500) continue;
+      const judged = n.hit || n.grade !== null;
+      if (!best || distance < Math.abs(best.deltaMs) || (distance === Math.abs(best.deltaMs) && judged)) {
+        best = { index: n.index, deltaMs, judged };
+      }
+    }
+    return best;
+  }
+
+  // While stopped, move the point that resume() continues from. Never earlier than the lead-in.
+  rewindPausedTo(time: number): void {
+    if (this.running || this.pausedElapsed === null) return;
+    this.pausedElapsed = Math.max(-this.beatToTime(this.leadInBeats), time);
+  }
+
   // Check for notes that have passed the timing window without being hit
   checkMissedNotes(): number[] {
     const currentTime = this.getCurrentTime();

@@ -1,0 +1,61 @@
+/* Whatever depth a screen uses inside itself, the covers lie over it */
+.shown { isolation: isolate; }
+
+/* The layer every transition plays on */
+.tx { position: fixed; inset: 0; z-index: 40; overflow: hidden; pointer-events: none; }
+
+/* Flight case */
+.lid {
+  position: absolute; top: -1rem; bottom: -1rem; display: flex; flex-direction: column; justify-content: center;
+  width: calc(50% + 1.5rem); border: .8rem solid var(--alu); visibility: hidden;
+  background: repeating-linear-gradient(90deg, #00000038 0 2px, transparent 2px 7px) #1e1713;
+}
+.lid b { color: var(--paper); font: 900 19rem/.8 var(--f-stencil); }
+.lid small { margin-top: 1.6rem; color: var(--row-bottom); font: 900 2rem/1 var(--f-stencil); }
+.lid.l { left: -1.5rem; padding-right: .9rem; box-shadow: 1.2rem 0 0 #0007; text-align: right; transform: translateX(-104%); }
+.lid.r { right: -1.5rem; padding-left: .9rem; box-shadow: -1.2rem 0 0 #0007; transform: translateX(104%); }
+.lid.l small { padding-right: 1.4rem; }
+.lid.r small { padding-left: 1.4rem; }
+.latches { position: absolute; top: 0; bottom: 0; left: 50%; width: 0; visibility: hidden; }
+.latches i {
+  position: absolute; left: -4.6rem; width: 9.2rem; height: 3.4rem; margin-top: -1.7rem;
+  background: linear-gradient(90deg, var(--alu-hi) 0 38%, #6b5d4c 38% 40%, #e9dcc2 40% 60%, #6b5d4c 60% 62%, var(--alu-hi) 62%);
+  box-shadow: 0 .4rem 0 #0009, inset 0 .25rem 0 #fff6, inset 0 -.25rem 0 #0004;
+}
+.latches i::before, .latches i::after {
+  content: ""; position: absolute; top: 1.3rem; width: .8rem; height: .8rem; border-radius: 50%; background: #5b4d3d;
+}
+.latches i::before { left: .9rem; }
+.latches i::after { right: .9rem; }
+.latches i:nth-child(1) { top: 14%; }
+.latches i:nth-child(2) { top: 78%; }
+.leak {
+  position: absolute; top: 0; bottom: 0; left: 50%; width: 16rem; margin-left: -8rem; visibility: hidden;
+  background: radial-gradient(closest-side ellipse at 50% 50%, #fff0c4, #ffb23e88 22%, #ff7a1a22 60%, transparent) 50% 50% / 100% 130%;
+}
+
+/* Dock shutter */
+.shutter {
+  position: absolute; inset: -1rem 0 0; display: grid; place-content: center; border-bottom: 1.6rem solid #17110d;
+  background: repeating-linear-gradient(#5b4d3d 0 .3rem, var(--alu) .3rem .9rem, var(--alu-lo) .9rem 2.9rem, #5b4d3d 2.9rem 3.2rem);
+  box-shadow: 0 1rem 0 #0008; color: #17110d; text-align: center; visibility: hidden; transform: translateY(-103%);
+}
+.shutter b { font: 900 13rem/.85 var(--f-stencil); }
+.shutter small { font: 900 2.3rem/1.6 var(--f-stencil); }
+.shutter::after {
+  content: ""; position: absolute; right: 0; bottom: 0; left: 0; height: 1.8rem;
+  background: repeating-linear-gradient(-60deg, var(--select) 0 2rem, #17110d 2rem 4rem);
+}
+
+/* Follow-spot */
+.iris { position: absolute; inset: 0; width: 100%; height: 100%; visibility: hidden; }
+.cue { position: absolute; inset: 0; opacity: 0; transition: opacity .13s; }
+.cue.on { opacity: 1; }
+.cue-card { display: grid; place-content: center; justify-items: center; height: 100%; font-weight: 600; text-align: center; }
+.cue-card p { color: var(--row-bottom); font: 900 1.6rem/1 var(--f-stencil); }
+.cue-card h2 { margin: .6rem 0 1.2rem; font-size: 7.4rem; white-space: nowrap; }
+.cue-card span { color: var(--dim); font-size: 1.25rem; }
+.cue-card em { min-height: 1.35em; margin-top: .4rem; color: var(--alu-lo); font-size: 1rem; font-style: normal; }
+.cue-lamps { display: flex; gap: 1rem; margin-top: .45rem; }
+.cue-lamps i { width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--case-2); }
+.cue-lamps i.on { background: var(--select); box-shadow: 0 0 0 .3rem #ffb23e33; }

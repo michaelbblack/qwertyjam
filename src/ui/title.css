@@ -1,0 +1,9 @@
+.title canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.title .tagline { position: absolute; top: 66vh; right: 5vw; font-size: 1.35rem; font-weight: 600; line-height: 1.3; text-align: right; }
+.title .tapes { position: absolute; bottom: 6.5vh; left: 6vw; }
+.title-keys { position: absolute; right: 5vw; bottom: 6.5vh; color: var(--dim); font-size: 1.05rem; text-align: right; }
+.title-keys span {
+  display: inline-block; width: 2.4rem; margin: .5rem 0 0 .28rem; background: var(--case-2); box-shadow: 0 .25rem 0 #050403;
+  color: var(--unlit); font: 900 1.9rem/2.5rem var(--f-stencil); text-align: center; transition: .12s;
+}
+.title-keys span.on { background: var(--select); box-shadow: 0 .06rem 0 #050403; color: var(--pen); transform: translateY(.19rem); }

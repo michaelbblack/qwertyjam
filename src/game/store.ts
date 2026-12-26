@@ -59,6 +59,8 @@ interface GameStore {
   // Results metadata
   recordInfo: RecordUpdate | null;
   progressInfo: ProgressUpdate | null;
+  // Summary of a set the player cut short. Nothing about it is saved.
+  earlyResults: GameResults | null;
 
   // Settings
   settings: GameSettings;
@@ -92,6 +94,8 @@ interface GameStore {
   setSpeed: (speed: number) => void;
   toggleMetronome: () => void;
   getResults: () => GameResults | null;
+  // Stop now and show a summary of what was played: no record, XP or achievements
+  endSetEarly: () => void;
   returnToMenu: () => void;
 }
 
@@ -203,6 +207,7 @@ export const useGameStore = create<GameStore>((set, get) => {
     lastDeltaMs: null,
     recordInfo: null,
     progressInfo: null,
+    earlyResults: null,
 
     settings: initialSettings,
     settingsOpen: false,
@@ -315,6 +320,7 @@ export const useGameStore = create<GameStore>((set, get) => {
         lastDeltaMs: null,
         recordInfo: null,
         progressInfo: null,
+        earlyResults: null,
       });
       await controller.startGame();
     },
@@ -332,9 +338,17 @@ export const useGameStore = create<GameStore>((set, get) => {
 
     getResults: () => controller.getResults(),
 
+    endSetEarly: () => {
+      const earlyResults = controller.getResults();
+      if (!earlyResults) return;
+      controller.quit(); // emits 'idle', not 'results', so the run is not recorded
+      set({ earlyResults, screen: 'results', gameState: 'idle' });
+    },
+
     returnToMenu: () => {
       controller.quit();
       set({
+        earlyResults: null,
         screen: 'songSelect',
         gameState: 'idle',
         scoreState: null,

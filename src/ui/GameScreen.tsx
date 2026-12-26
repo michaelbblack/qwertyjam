@@ -1,223 +1,86 @@
-import { useEffect, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useEffect, useRef, type JSX } from 'react';
 import { useGameStore } from '../game/store';
-import { NoteHighway } from './NoteHighway';
-import { Keyboard } from './Keyboard';
-import { HUD } from './HUD';
+import { KEY_PRIORITY, useKeyScope } from './input/keyScope';
+import { songPartLabel } from './parts/partNames';
+import { HoldCard } from './stage/HoldCard';
+import { holdSummary } from './stage/holdSummary';
+import { StageEngine } from './stage/StageEngine';
+import './stage/stage.css';
 
-export function GameScreen() {
-  const gameState = useGameStore(s => s.gameState);
-  const countdownValue = useGameStore(s => s.countdownValue);
-  const selectedSong = useGameStore(s => s.selectedSong);
-  const returnToMenu = useGameStore(s => s.returnToMenu);
-  const metronome = useGameStore(s => s.metronome);
-  const toggleMetronome = useGameStore(s => s.toggleMetronome);
-  const controller = useGameStore(s => s.controller);
+function holdTheShow(): void {
+  const { controller } = useGameStore.getState();
+  if (controller.getState() === 'playing') controller.pause();
+}
 
-  // Keyboard shortcuts: Escape = pause/resume, - = metronome toggle
-  const handleGlobalKey = useCallback((e: KeyboardEvent) => {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      const state = controller.getState();
-      if (state === 'playing') controller.pause();
-      else if (state === 'paused') controller.resume();
-    }
-    if (e.key === '-' || e.key === '`') {
-      e.preventDefault();
-      toggleMetronome();
-    }
-  }, [controller, toggleMetronome]);
+const lookingAway = () => document.hidden || !document.hasFocus();
+
+// React only mounts the canvases and the Hold card. Everything that moves is StageEngine's, so this renders when the
+// game state changes and at no other time.
+export function GameScreen(): JSX.Element {
+  const gameState = useGameStore((s) => s.gameState);
+  const paused = gameState === 'paused';
+  const house = useRef<HTMLCanvasElement>(null);
+  const front = useRef<HTMLCanvasElement>(null);
+  const engine = useRef<StageEngine | null>(null);
 
   useEffect(() => {
-    window.addEventListener('keydown', handleGlobalKey);
-    return () => window.removeEventListener('keydown', handleGlobalKey);
-  }, [handleGlobalKey]);
+    if (!house.current || !front.current) return;
+    const stage = new StageEngine({
+      house: house.current,
+      front: front.current,
+      controller: useGameStore.getState().controller,
+      partName: (song) => songPartLabel(song, useGameStore.getState().imported),
+      settings: () => useGameStore.getState().settings,
+    });
+    engine.current = stage;
+    // Lets automated browser tests look at the stage in development builds
+    if (import.meta.env.DEV) (window as unknown as { __stage?: unknown }).__stage = stage;
+    return () => {
+      stage.dispose();
+      engine.current = null;
+    };
+  }, []);
+
+  // Looking away always holds the show
+  useEffect(() => {
+    const away = () => {
+      if (lookingAway()) holdTheShow();
+    };
+    window.addEventListener('blur', holdTheShow);
+    document.addEventListener('visibilitychange', away);
+    // Focus may have gone during the count, when there was nothing to hold yet
+    const timer = gameState === 'playing' ? setTimeout(away) : undefined;
+    return () => {
+      window.removeEventListener('blur', holdTheShow);
+      document.removeEventListener('visibilitychange', away);
+      clearTimeout(timer);
+    };
+  }, [gameState]);
+
+  useKeyScope(
+    KEY_PRIORITY.screen,
+    (e) => {
+      if (e.repeat) return;
+      if (e.key === 'Escape') {
+        holdTheShow();
+      } else if (e.code === 'Minus' || e.code === 'Backquote') {
+        const { toggleMetronome } = useGameStore.getState();
+        toggleMetronome();
+        engine.current?.notice(`Metronome ${useGameStore.getState().metronome ? 'on' : 'off'}`);
+      } else {
+        engine.current?.press(e);
+      }
+    },
+    { onUp: (e) => engine.current?.release(e) },
+  );
 
   return (
-    <div style={{
-      maxWidth: '1000px',
-      margin: '0 auto',
-      padding: '20px',
-      fontFamily: '"JetBrains Mono", monospace',
-      display: 'flex',
-      flexDirection: 'column',
-      minHeight: '100vh',
-    }}>
-      {/* Top bar */}
-      <div style={{
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: '12px',
-      }}>
-        <div>
-          <span style={{ fontSize: '16px', fontWeight: 700, color: '#fff' }}>
-            {selectedSong?.title}
-          </span>
-          <span style={{ fontSize: '12px', color: 'rgba(255,255,255,0.4)', marginLeft: '12px' }}>
-            {selectedSong?.artist}
-          </span>
-          {selectedSong?.partName && (
-            <span style={{ fontSize: '11px', color: '#f59e0b', marginLeft: '12px' }}>
-              {selectedSong.partName} · {selectedSong.keyName}
-            </span>
-          )}
-        </div>
-        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-          <span style={{ fontSize: '9px', color: 'rgba(255,255,255,0.25)' }}>
-            [-] metronome &middot; [Esc] pause
-          </span>
-          <button
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={toggleMetronome}
-            tabIndex={-1}
-            style={{
-              background: metronome ? 'rgba(96,165,250,0.15)' : 'rgba(255,255,255,0.06)',
-              border: `1px solid ${metronome ? '#60a5fa' : 'rgba(255,255,255,0.12)'}`,
-              borderRadius: '6px',
-              padding: '6px 14px',
-              color: metronome ? '#60a5fa' : 'rgba(255,255,255,0.5)',
-              fontSize: '11px',
-              fontFamily: 'inherit',
-              cursor: 'pointer',
-            }}
-          >
-            Metronome {metronome ? 'ON' : 'OFF'}
-          </button>
-          <button
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={returnToMenu}
-            tabIndex={-1}
-            style={{
-              background: 'rgba(255,255,255,0.06)',
-              border: '1px solid rgba(255,255,255,0.12)',
-              borderRadius: '6px',
-              padding: '6px 14px',
-              color: 'rgba(255,255,255,0.5)',
-              fontSize: '11px',
-              fontFamily: 'inherit',
-              cursor: 'pointer',
-            }}
-          >
-            Quit
-          </button>
-        </div>
-      </div>
-
-      {/* HUD */}
-      <HUD />
-
-      {/* Note Highway */}
-      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center', gap: '20px' }}>
-        <NoteHighway />
-
-        {/* Keyboard */}
-        <Keyboard />
-      </div>
-
-      {/* Countdown overlay */}
-      <AnimatePresence>
-        {(gameState === 'countdown' || gameState === 'loading') && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: 'rgba(10,14,26,0.85)',
-              zIndex: 100,
-            }}
-          >
-            {countdownValue !== null ? (
-              <motion.div
-                key={countdownValue}
-                initial={{ scale: 2, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.5, opacity: 0 }}
-                transition={{ duration: 0.3 }}
-                style={{
-                  fontSize: '96px',
-                  fontWeight: 800,
-                  color: '#fff',
-                }}
-              >
-                {countdownValue}
-              </motion.div>
-            ) : (
-              <div style={{ fontSize: '18px', color: 'rgba(255,255,255,0.5)' }}>
-                Loading...
-              </div>
-            )}
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Pause overlay */}
-      <AnimatePresence>
-        {gameState === 'paused' && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            style={{
-              position: 'fixed',
-              inset: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: 'rgba(10,14,26,0.85)',
-              zIndex: 100,
-              gap: '24px',
-            }}
-          >
-            <div style={{ fontSize: '48px', fontWeight: 800, color: '#fff' }}>
-              PAUSED
-            </div>
-            <div style={{ fontSize: '13px', color: 'rgba(255,255,255,0.4)' }}>
-              Press Escape to resume
-            </div>
-            <div style={{ display: 'flex', gap: '12px', marginTop: '12px' }}>
-              <button
-                onClick={() => controller.resume()}
-                style={{
-                  background: 'linear-gradient(135deg, #60a5fa, #c084fc)',
-                  border: 'none',
-                  borderRadius: '10px',
-                  padding: '14px 28px',
-                  color: '#fff',
-                  fontSize: '14px',
-                  fontWeight: 700,
-                  fontFamily: 'inherit',
-                  cursor: 'pointer',
-                }}
-              >
-                Resume
-              </button>
-              <button
-                onClick={returnToMenu}
-                style={{
-                  background: 'rgba(255,255,255,0.06)',
-                  border: '1px solid rgba(255,255,255,0.15)',
-                  borderRadius: '10px',
-                  padding: '14px 28px',
-                  color: '#fff',
-                  fontSize: '14px',
-                  fontWeight: 700,
-                  fontFamily: 'inherit',
-                  cursor: 'pointer',
-                }}
-              >
-                Quit
-              </button>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
+    <main className="screen stage">
+      <h1 className="sr">On stage</h1>
+      <canvas ref={house} className="house" aria-hidden="true" />
+      <canvas ref={front} aria-hidden="true" onPointerDown={holdTheShow} />
+      <p className="sr" role="status">{paused ? `On hold. ${holdSummary()}` : ''}</p>
+      <HoldCard open={paused} />
+    </main>
   );
 }

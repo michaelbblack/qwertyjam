@@ -1,95 +1,78 @@
-* {
-  margin: 0;
-  padding: 0;
-  box-sizing: border-box;
+:root{
+  /* surfaces */
+  --ink:#0c0a09;          /* blackout */
+  --bg:#17120f;           /* menu backdrop */
+  --case:#241c17;         /* case lining, cards */
+  --case-2:#2a211b;       /* strips, idle caps */
+  --case-3:#3a2e25;       /* idle bands */
+  --case-hover:#4d3e32;
+  --well:#120e0c;         /* recesses, HUD panels */
+  --alu:#a99b86;          /* aluminium edge */
+  --alu-hi:#cdbfa8;
+  --alu-lo:#8d7c65;
+  --lacquer:#5d2318; --lacquer-2:#3c150e; --lacquer-3:#1c0a07;   /* your instrument */
+  /* paper */
+  --paper:#efe3c6; --pen:#1d1713; --pencil:#5b4b39; --stamp:#b52f10;
+  /* light on dark */
+  --text:#fff4df; --dim:#c4b395; --unlit:#a08f77;
+  /* theatre gels = keyboard rows */
+  --row-top:#2fd3c0;    --row-top-lo:#0c4a44;
+  --row-home:#ffe9c2;   --row-home-lo:#5c4b33;
+  --row-bottom:#ff6a45; --row-bottom-lo:#6b2415;
+  --row-number:#c3dc4a; --row-number-lo:#46531a;
+  --on-gel:#120b07;       /* letters on any gel */
+  /* roles */
+  --select:#ffb23e;       /* selection, perfect, fever, score */
+  --go:#ff6a45; --go-hover:#ff8260; --go-shadow:#7a2411; --on-go:#170b06;
+  --err-bg:#8a2410; --focus:#fff4df;
+  /* type */
+  --f-stencil:"Big Shoulders Stencil Display",Impact,sans-serif;
+  --f-num:"Big Shoulders Display",Impact,sans-serif;
+  --f-body:"Barlow Semi Condensed","Arial Narrow",sans-serif;
+  --f-hand:"Permanent Marker",cursive;
+  /* scale: one unit is 1px at 1280x720 */
+  --u:min(calc(100vw/1280),calc(100vh/720));
+  /* motion */
+  --snap:cubic-bezier(.2,1.3,.35,1);      /* tape, faders, tiles: overshoots once */
+  --heavy:cubic-bezier(.7,0,.2,1);        /* cases, shutters */
+  --slam-in:cubic-bezier(.6,0,.9,.5);     /* accelerates into the stop */
+  --feed:cubic-bezier(.2,1.1,.35,1);      /* paper */
+  --t-press:50ms; --t-fast:120ms; --t-move:220ms; --t-panel:340ms;
+}
+html{font-size:calc(var(--u)*16)}   /* so 1rem = 16U everywhere */
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+  height: 100vh;
+  overflow: hidden;
+  background: var(--ink);
+  color: var(--text);
+  font: 500 1rem/1.35 var(--f-body);
+  user-select: none;
 }
 
-html, body {
-  background: #0a0e1a;
-  color: #fff;
-  font-family: 'JetBrains Mono', monospace;
-  overflow-x: hidden;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-}
+h1, h2 { font-family: var(--f-stencil); font-weight: 900; line-height: .9; }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+input { font: inherit; }
+[hidden] { display: none !important; }
 
-#root {
-  min-height: 100vh;
-}
+:focus { outline: none; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+::selection { background: var(--select); color: var(--pen); }
 
-/* Remove default focus outlines, add custom ones */
-*:focus {
-  outline: none;
-}
+/* Everything between the canvases and the overlays. Screens fill the window themselves. */
+.stage-root { height: 100vh; overflow: hidden; }
+.screen { position: fixed; inset: 0; z-index: 1; }
 
-*:focus-visible {
-  outline: 2px solid #60a5fa;
-  outline-offset: 2px;
-}
+/* For screen readers only */
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-/* Scrollbar styling */
-::-webkit-scrollbar {
-  width: 6px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 3px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.2);
-}
-
-/* Range input styling */
-input[type="range"] {
-  -webkit-appearance: none;
-  appearance: none;
-  height: 4px;
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 2px;
-  outline: none;
-}
-
-input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #60a5fa;
-  cursor: pointer;
-  border: 2px solid #0a0e1a;
-}
-
-input[type="range"]::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #60a5fa;
-  cursor: pointer;
-  border: 2px solid #0a0e1a;
-}
-
-/* Button hover effects */
-button {
-  transition: opacity 0.15s, transform 0.1s;
-}
-
-button:hover {
-  opacity: 0.9;
-}
-
-button:active {
-  transform: scale(0.98);
-}
-
-/* Selection color */
-::selection {
-  background: #60a5fa40;
-  color: #fff;
+/* Reduced motion. The class is set by theme/useReducedMotion.ts, so the player's own setting wins over the system's. */
+.still *, .still *::before, .still *::after {
+  animation-duration: .01s !important;
+  animation-delay: 0s !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .05s !important;
+  transition-delay: 0s !important;
 }

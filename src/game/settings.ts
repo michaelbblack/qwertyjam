@@ -5,6 +5,8 @@ export interface GameSettings {
   inputOffsetMs: number; // positive = your inputs register late, we compensate
   scrollSpeed: number;   // 0.5-2, multiplies note approach speed
   keyHints: boolean;     // highlight upcoming keys on the keyboard
+  houseLights: number;   // 0.2-1, brightness of the crowd, beams and room behind the notes
+  reduceMotion: 'system' | 'on' | 'off'; // 'system' follows the operating system's setting
 }
 
 export const DEFAULT_SETTINGS: GameSettings = {
@@ -12,6 +14,8 @@ export const DEFAULT_SETTINGS: GameSettings = {
   inputOffsetMs: 0,
   scrollSpeed: 1,
   keyHints: true,
+  houseLights: 0.85,
+  reduceMotion: 'system',
 };
 
 const STORAGE_KEY = 'keytar-settings-v1';
@@ -26,6 +30,8 @@ export function loadSettings(): GameSettings {
       inputOffsetMs: clamp(Number(parsed.inputOffsetMs ?? 0), -200, 200),
       scrollSpeed: clamp(Number(parsed.scrollSpeed ?? 1), 0.5, 2),
       keyHints: parsed.keyHints !== false,
+      houseLights: clamp(Number(parsed.houseLights ?? DEFAULT_SETTINGS.houseLights), 0.2, 1),
+      reduceMotion: parsed.reduceMotion === 'on' || parsed.reduceMotion === 'off' ? parsed.reduceMotion : 'system',
     };
   } catch {
     return { ...DEFAULT_SETTINGS };
