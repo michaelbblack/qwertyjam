@@ -1,7 +1,6 @@
 // What a sticker still needs, for the ones whose numbers are kept
 import { SONG_LIBRARY } from '../../data/songs';
-import { GENRE_VOICE_MAP } from '../../engine/AudioEngine';
-import type { ProgressState } from '../../game/progression';
+import { voicesHeard, type ProgressState } from '../../game/progression';
 
 const VOICES = 4;
 
@@ -29,7 +28,7 @@ export function stickerProgress(id: string, progress: ProgressState, level: numb
     case 'explorer':
       return of(songsPlayed(progress), SONG_LIBRARY.length);
     case 'all-voices':
-      return of(new Set(stats.genresPlayed.map((g) => GENRE_VOICE_MAP[g] ?? 'piano')).size, VOICES);
+      return of(voicesHeard(stats), VOICES);
     case 'level-5':
     case 'level-10':
       return `you are level ${level}`;

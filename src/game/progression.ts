@@ -16,6 +16,7 @@ export interface LifetimeStats {
   playTimeSec: number;
   songsPlayed: string[];
   genresPlayed: string[];
+  voicesPlayed: string[]; // missing from older saves, which only have the genres
   fullCombos: number;
   sRanks: number;
 }
@@ -62,6 +63,7 @@ const EMPTY_STATS: LifetimeStats = {
   playTimeSec: 0,
   songsPlayed: [],
   genresPlayed: [],
+  voicesPlayed: [],
   fullCombos: 0,
   sRanks: 0,
 };
@@ -139,6 +141,12 @@ function xpForResult(results: GameResults): number {
   return xp;
 }
 
+// Every synth voice the player has used. Saves from before voices were recorded still count by genre.
+export function voicesHeard(stats: LifetimeStats): number {
+  const byGenre = stats.genresPlayed.flatMap(g => GENRE_VOICE_MAP[g] ?? []);
+  return new Set([...stats.voicesPlayed, ...byGenre]).size;
+}
+
 // Number of distinct songs with an A grade or better, from the records store
 function countHighGradeSongs(): number {
   try {
@@ -177,6 +185,8 @@ export function recordGameResult(results: GameResults): ProgressUpdate {
   s.bestCombo = Math.max(s.bestCombo, score.maxCombo);
   if (!s.songsPlayed.includes(song.id)) s.songsPlayed.push(song.id);
   if (!s.genresPlayed.includes(song.genre)) s.genresPlayed.push(song.genre);
+  const voice = song.voice ?? GENRE_VOICE_MAP[song.genre] ?? 'piano';
+  if (!s.voicesPlayed.includes(voice)) s.voicesPlayed.push(voice);
   const fullCombo = score.misses === 0 && score.totalNotes > 0;
   if (fullCombo) s.fullCombos++;
   if (grade === 'S') s.sRanks++;
@@ -191,7 +201,6 @@ export function recordGameResult(results: GameResults): ProgressUpdate {
   const levelInfo = getLevelInfo(state.xp);
 
   // Evaluate achievements
-  const voicesPlayed = new Set(s.genresPlayed.map(g => GENRE_VOICE_MAP[g] ?? 'piano'));
   const checks: Record<string, boolean> = {
     'first-song': s.plays >= 1,
     'full-combo': fullCombo || s.fullCombos > 0,
@@ -203,7 +212,7 @@ export function recordGameResult(results: GameResults): ProgressUpdate {
     'speed-200': speed >= 2 && score.accuracy >= 60,
     'explorer': SONG_LIBRARY.every(song => s.songsPlayed.includes(song.id)),
     'five-a': countHighGradeSongs() >= 5,
-    'all-voices': voicesPlayed.size >= 4,
+    'all-voices': voicesHeard(s) >= 4,
     'notes-1000': s.notesHit >= 1000,
     'notes-10000': s.notesHit >= 10000,
     'plays-25': s.plays >= 25,
