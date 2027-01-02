@@ -59,6 +59,14 @@ export function getSongForTrack(tabId: string, trackIndex: number): Song {
   return song;
 }
 
+// Drop a tab the player has taken off the set list
+export function forgetTab(tabId: string): void {
+  tabs.delete(tabId);
+  for (const key of songCache.keys()) {
+    if (key.startsWith(`${tabId}:`)) songCache.delete(key);
+  }
+}
+
 export function getBandPlayer(): BandPlayer {
   if (!player) player = new BandPlayer((tabId) => tabs.get(tabId));
   return player;

@@ -6,6 +6,7 @@ import type { Song } from '../data/songs/types';
 import { saveResult, type RecordUpdate } from './records';
 import { recordGameResult, type ProgressUpdate } from './progression';
 import { loadSettings, saveSettings, type GameSettings } from './settings';
+import { deleteTab, loadTabs, saveTabs, saveTrack, type SavedTab } from './tabLibrary';
 import type { ImportedTabSummary } from '../band';
 
 // Screens
@@ -85,6 +86,7 @@ interface GameStore {
   importError: string | null;
   importTabFiles: (files: File[]) => Promise<ImportedEntry[]>;
   setImportedTrack: (tabId: string, trackIndex: number) => void;
+  removeImported: (tabId: string) => void;
   // True while a song (and its band) is being loaded before the countdown
   loadingSong: boolean;
 
@@ -243,6 +245,8 @@ export const useGameStore = create<GameStore>((set, get) => {
       if (files.length === 0) return [];
       set({ importing: true, importError: null });
       const added: ImportedEntry[] = [];
+      const toSave: SavedTab[] = [];
+      const now = Date.now();
       const failures: string[] = [];
       try {
         const band = await loadBand();
@@ -252,6 +256,13 @@ export const useGameStore = create<GameStore>((set, get) => {
             const summary = band.importTabBytes(bytes, file.name);
             const song = band.getSongForTrack(summary.tabId, summary.defaultTrack);
             added.push({ summary, trackIndex: summary.defaultTrack, song });
+            toSave.push({
+              tabId: summary.tabId,
+              fileName: file.name,
+              bytes,
+              trackIndex: summary.defaultTrack,
+              addedAt: now - toSave.length, // the first of a batch goes on top
+            });
           } catch (e) {
             console.error(`Could not import ${file.name}:`, e);
             failures.push(file.name);
@@ -270,6 +281,16 @@ export const useGameStore = create<GameStore>((set, get) => {
           ? `Couldn't read ${failures.join(', ')} — expected a Guitar Pro file (.gp3, .gp4, .gp5, .gpx, .gp)`
           : null,
       });
+      if (toSave.length > 0) {
+        saveTabs(toSave).catch((e) => {
+          console.error('Could not save imported tabs:', e);
+          get().pushToast({
+            icon: '⚠️',
+            title: 'Not saved',
+            desc: 'This browser would not store the file. You can play it now, but it will be gone after a reload.',
+          });
+        });
+      }
       return added;
     },
 
@@ -284,7 +305,21 @@ export const useGameStore = create<GameStore>((set, get) => {
             e.summary.tabId === tabId ? { ...e, trackIndex, song } : e,
           ),
         });
+        return saveTrack(tabId, trackIndex);
       }).catch((e) => console.error('Could not switch part:', e));
+    },
+
+    // Its records stay, so they are back if the same file is ever loaded in again
+    removeImported: (tabId) => {
+      set({
+        imported: get().imported.filter(e => e.summary.tabId !== tabId),
+        selectedSong: get().selectedSong?.band?.tabId === tabId ? null : get().selectedSong,
+      });
+      loadBand().then((band) => band.forgetTab(tabId)).catch(() => {});
+      deleteTab(tabId).catch((e) => {
+        console.error('Could not delete the saved tab:', e);
+        get().pushToast({ icon: '⚠️', title: 'Still in storage', desc: 'This song could not be deleted, so it will be back after a reload.' });
+      });
     },
 
     selectSong: (song, layer = 0) => {
@@ -359,6 +394,41 @@ export const useGameStore = create<GameStore>((set, get) => {
       });
     },
   };
+});
+
+const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// Put the tabs from earlier visits back on the set list, one at a time so the page stays responsive
+async function restoreTabs(): Promise<void> {
+  const saved = await loadTabs();
+  if (saved.length === 0) return;
+  const band = await loadBand();
+  const failures: string[] = [];
+  for (const { tabId, bytes, fileName, trackIndex } of saved) {
+    // Reading a file holds everything up for a moment, so never do it under a show
+    while (!['idle', 'results'].includes(useGameStore.getState().gameState)) await pause(500);
+    if (useGameStore.getState().imported.some(e => e.summary.tabId === tabId)) continue; // just loaded in by hand
+    try {
+      const summary = band.importTabBytes(bytes, fileName);
+      const part = summary.tracks.some(t => t.index === trackIndex && !t.isDrums && t.noteCount > 0)
+        ? trackIndex
+        : summary.defaultTrack;
+      const song = band.getSongForTrack(summary.tabId, part);
+      useGameStore.setState(s => ({ imported: [...s.imported, { summary, trackIndex: part, song }] }));
+    } catch (e) {
+      console.error(`Could not restore ${fileName}:`, e);
+      failures.push(fileName);
+    }
+    await pause(30);
+  }
+  if (failures.length > 0) {
+    useGameStore.getState().pushToast({ icon: '⚠️', title: 'Left behind', desc: `Couldn't read ${failures.join(', ')} from your saved songs.` });
+  }
+}
+
+restoreTabs().catch((e) => {
+  console.error('Could not restore imported tabs:', e);
+  useGameStore.getState().pushToast({ icon: '⚠️', title: 'Saved songs missing', desc: 'Your imported songs could not be loaded. Reload to try again.' });
 });
 
 // Lets automated browser tests drive and inspect the game in development builds

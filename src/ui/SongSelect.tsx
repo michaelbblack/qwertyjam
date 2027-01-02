@@ -72,6 +72,7 @@ export function SongSelect(): JSX.Element {
   const [wantedPart, setWantedPart] = useState<{ tabId: string; track: number } | null>(null);
   const [loading, setLoading] = useState<{ what: string; crate: number } | null>(null);
   const [fresh, setFresh] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<string | null>(null); // the song Delete was pressed on once
   const [pressed, setPressed] = useState(false);
   const [preview] = useState(() => new Preview());
 
@@ -127,6 +128,7 @@ export function SongSelect(): JSX.Element {
   const pick = (key: string, quiet = false) => {
     if (key === selected) return;
     settle();
+    setRemoving(null);
     wantsPreview.current = key !== IMPORT_ROW && !quiet;
     setCursor(key);
     setBand({ cursor: key, layer: 0 });
@@ -215,6 +217,25 @@ export function SongSelect(): JSX.Element {
   const leaveFor = (where: () => void) => {
     settle();
     where();
+  };
+
+  // The first press asks, the second does it
+  const remove = () => {
+    if (!entry || !selected || loadingSong || importing.current) return;
+    if (removing !== selected) {
+      setRemoving(selected);
+      cues.deny();
+      return;
+    }
+    const at = rows.findIndex((r) => r.key === selected);
+    const next = rows[at + 1] ?? rows[at - 1];
+    const { tabId, title } = entry.summary;
+    focusList();
+    pick(next?.key ?? IMPORT_ROW, true);
+    if (!next) setGenre('All');
+    cues.tape();
+    useGameStore.getState().removeImported(tabId);
+    useGameStore.getState().pushToast({ icon: '✓', title: 'Off the set', desc: `${title} is gone. Your scores are kept in case you load it in again.` });
   };
 
   // --- Going on, and loading in ---
@@ -340,6 +361,7 @@ export function SongSelect(): JSX.Element {
       case 'PageUp': return step(-PAGE, false);
       case 'Home': return step(-Infinity, false);
       case 'End': return step(Infinity, false);
+      case 'Delete': return e.repeat ? undefined : remove();
       case 'Backspace':
         if (query) search(query.slice(0, -1));
         return;
@@ -352,6 +374,7 @@ export function SongSelect(): JSX.Element {
       }
       case 'Escape':
         if (e.repeat) return;
+        if (removing) return setRemoving(null);
         return query ? search('') : leaveFor(() => setScreen('title'));
       case 'Enter':
         if (e.repeat) return;
@@ -397,13 +420,15 @@ export function SongSelect(): JSX.Element {
       ? { phase: 'error', message: importError }
       : { phase: 'waiting' };
 
+  const sure = removing !== null && removing === selected;
   const shortcuts = shortcutsFor(nothing ? 'nothing' : query ? 'searching' : !song ? 'import' : entry ? 'band' : 'solo', {
     importTab: () => goToImportRow(),
     pass: () => leaveFor(() => setScreen('profile')),
     soundCheck: () => leaveFor(() => setSettingsOpen(true)),
     back: () => leaveFor(() => setScreen('title')),
     clear: () => search(''),
-  });
+    remove,
+  }, sure);
 
   return (
     <>
@@ -550,13 +575,20 @@ function announce(loaded: ImportedEntry[]): void {
 }
 
 type Situation = 'band' | 'solo' | 'import' | 'searching' | 'nothing';
-type Actions = Record<'importTab' | 'pass' | 'soundCheck' | 'back' | 'clear', () => void>;
+type Actions = Record<'importTab' | 'pass' | 'soundCheck' | 'back' | 'clear' | 'remove', () => void>;
 
-function shortcutsFor(situation: Situation, act: Actions): Shortcut[] {
+function shortcutsFor(situation: Situation, act: Actions, sure: boolean): Shortcut[] {
   const song = { keys: '↑ ↓', label: 'song' };
   const genre = { keys: ', .', label: 'genre' };
   const soundCheck = { keys: '=', label: 'sound check', onClick: act.soundCheck };
   const back = { keys: 'Esc', label: 'back', onClick: act.back };
+  if (sure) {
+    return [
+      { keys: 'Del', label: 'press again to take this song off the set', onClick: act.remove },
+      { label: 'Your scores are kept' },
+      { keys: 'Esc', label: 'keep it' },
+    ];
+  }
   if (situation === 'searching' || situation === 'nothing') {
     return [
       song,
@@ -576,6 +608,7 @@ function shortcutsFor(situation: Situation, act: Actions): Shortcut[] {
     genre,
     { keys: 'A–Z', label: 'find' },
     { keys: '\\', label: 'import', onClick: act.importTab },
+    ...(situation === 'band' ? [{ keys: 'Del', label: 'remove', onClick: act.remove }] : []),
     { keys: '0', label: 'pass', onClick: act.pass },
     soundCheck,
     { keys: 'Enter', label: 'go on' },
