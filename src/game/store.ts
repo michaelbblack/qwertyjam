@@ -431,7 +431,7 @@ restoreTabs().catch((e) => {
   useGameStore.getState().pushToast({ icon: '⚠️', title: 'Saved songs missing', desc: 'Your imported songs could not be loaded. Reload to try again.' });
 });
 
-// Lets automated browser tests drive and inspect the game in development builds
-if (import.meta.env.DEV) {
+// Lets automated browser tests drive and inspect the game. Never in the build that players get.
+if (import.meta.env.DEV || import.meta.env.MODE === 'e2e') {
   (window as unknown as { __keytar?: unknown }).__keytar = { store: useGameStore, controller };
 }

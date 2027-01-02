@@ -51,7 +51,8 @@ export interface ProgressUpdate {
 
 const STORAGE_KEY = 'keytar-progress-v1';
 
-const EMPTY_STATS: LifetimeStats = {
+// Made afresh each time: the lists in it get added to
+const emptyStats = (): LifetimeStats => ({
   plays: 0,
   notesHit: 0,
   perfects: 0,
@@ -66,7 +67,7 @@ const EMPTY_STATS: LifetimeStats = {
   voicesPlayed: [],
   fullCombos: 0,
   sRanks: 0,
-};
+});
 
 export const ACHIEVEMENTS: AchievementDef[] = [
   { id: 'first-song', icon: '🎵', name: 'First Steps', desc: 'Complete your first song' },
@@ -91,15 +92,15 @@ export const ACHIEVEMENTS: AchievementDef[] = [
 export function loadProgress(): ProgressState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { xp: 0, stats: { ...EMPTY_STATS }, achievements: {} };
+    if (!raw) return { xp: 0, stats: emptyStats(), achievements: {} };
     const parsed = JSON.parse(raw);
     return {
       xp: Number(parsed.xp) || 0,
-      stats: { ...EMPTY_STATS, ...(parsed.stats ?? {}) },
+      stats: { ...emptyStats(), ...(parsed.stats ?? {}) },
       achievements: parsed.achievements ?? {},
     };
   } catch {
-    return { xp: 0, stats: { ...EMPTY_STATS }, achievements: {} };
+    return { xp: 0, stats: emptyStats(), achievements: {} };
   }
 }
 

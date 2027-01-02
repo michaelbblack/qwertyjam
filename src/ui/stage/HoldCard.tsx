@@ -1,4 +1,4 @@
-import { useRef, useState, type JSX, type RefObject } from 'react';
+import { useEffect, useRef, useState, type JSX, type RefObject } from 'react';
 import { AnimatePresence, motion, useIsPresent } from 'framer-motion';
 import { useGameStore } from '../../game/store';
 import { KEY_PRIORITY, useKeyScope } from '../input/keyScope';
@@ -34,6 +34,11 @@ function Card({ menu }: { menu: RefObject<KeyPart | null> }): JSX.Element {
   const present = useIsPresent();
   const { launch } = useDirector();
   const [summary] = useState(holdSummary);
+
+  // Held again while the last card was still leaving: it is the same card, so start it over
+  useEffect(() => {
+    if (present) menu.current?.focus(0);
+  }, [present, menu]);
 
   const items: TapeItem[] = [
     { label: 'Resume', note: 'rewinds three beats and counts you in', primary: true, onSelect: resume },

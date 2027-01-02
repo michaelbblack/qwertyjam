@@ -90,7 +90,6 @@ export class ScoreEngine {
   }
 
   private updateAccuracy(): void {
-    const hitNotes = this.state.perfects + this.state.greats + this.state.goods;
     if (this.state.totalNotes === 0) {
       this.state.accuracy = 100;
     } else {
